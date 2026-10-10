@@ -160,6 +160,18 @@ public final class CodexAccountRepository {
         try save(accounts)
     }
 
+    public func setAllowanceMultiplier(_ id: UUID, multiplier: Int?) throws {
+        if let multiplier, !SavedAccount.allowanceMultiplierRange.contains(multiplier) {
+            throw SwitchboardError.message("Enter an allowance multiplier from 1 to 100.")
+        }
+        var accounts = try accounts()
+        guard let index = accounts.firstIndex(where: { $0.id == id }) else {
+            throw SwitchboardError.message("This ChatGPT account is no longer saved.")
+        }
+        accounts[index].allowanceMultiplier = multiplier
+        try save(accounts)
+    }
+
     public func remove(_ id: UUID) throws {
         guard usageChecks[id] == nil else { throw SwitchboardError.message("Wait for this account's usage check to finish before removing it.") }
         let existing = try accounts()
@@ -182,7 +194,10 @@ public final class CodexAccountRepository {
     public func updateUsage(_ id: UUID, usage: UsageSnapshot) throws {
         var accounts = try accounts()
         guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
-        accounts[index].usage = usage
+        var updated = usage
+        updated.allowanceCalibration = UsageAllowanceCalibration.updated(previous: accounts[index].usage, usage: updated,
+            plan: SubscriptionProvider.chatGPT.planLabel(updated.reportedPlan ?? accounts[index].plan))
+        accounts[index].usage = updated
         try save(accounts)
     }
 

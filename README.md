@@ -26,9 +26,9 @@ For a coding agent, paste: **Install Switchboard on this Mac. Read https://switc
 ## What it does
 
 - Shows Claude and ChatGPT subscription accounts on one screen, with a separate active account for each provider.
-- Displays remaining allowance, plan tiers, reset countdowns, and exact local dates. Claude includes Fable and other reported model limits.
+- Displays remaining allowance, multipliers, reset countdowns, and exact local dates. Claude includes optional Fable and other reported model limits.
 - Shows provider-reported Codex usage-credit balances and manual reset expiries separately. Claude's saved OAuth login shows Full and five-hour resets. It does not redeem resets or credits.
-- Refreshes usage every five minutes and highlights fresh general-limit headroom. Saved Codex login copies recover authentication failures when a valid copy remains.
+- Refreshes usage every five minutes and recommends the usable account whose weekly allowance expires first. Saved Codex login copies recover authentication failures when a valid copy remains.
 - Reads available subscription period dates. Claude billing dates use an optional, separate web sign-in. Manual overrides remain available.
 - Saves login snapshots in macOS Keychain. Uses the official CLIs for authentication and usage, without a proxy or model prompt.
 
@@ -64,6 +64,7 @@ These checks use synthetic accounts. They do not read real logins or exercise Ke
 
 - [User guide](docs/usage.md): add accounts, switch, connect billing, and interpret tiers.
 - [Architecture and compatibility](docs/architecture.md): storage, rollback, protocol details, and freshness limits.
+- [Quota measurements](docs/quota-measurements.md): source evidence, per-account five-hour calibration, and uncertainty.
 - [Contributing](CONTRIBUTING.md): structure, checks, and issue reports.
 - [Security policy](SECURITY.md): sensitive data and private vulnerability reporting.
 - [Releasing](docs/releasing.md): universal packages, checksums, and website deployment.

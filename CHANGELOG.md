@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Match the weekly and five-hour meter thickness. Keep the pace tick from stretching the weekly bar.
+- Combine manual-reset counts into one heading and list numbered expiries with whole-day countdowns and local 24-hour dates.
+- Show an even-use pace tick on Claude and Codex weekly bars, with percentage-point differences that identify unused-capacity and early-exhaustion risk.
+- Recommend the fresh usable account whose weekly allowance expires first. Keep account rows in stable weekly-deadline order for larger subscription lists.
+- Put manual resets below the weekly meter for both providers, with the same count and numbered expiry presentation.
+- Stack five-hour usage above weekly usage. Assume a 10% relative scale until substantial, consistent usage changes establish an account-specific estimate. Align the five-hour remainder with the weekly remainder, label approximate scales, and discard invalid evidence.
+- Show allowance multipliers without plan names. Add account multiplier overrides for tiers whose current allowance is not reported. Move the usage-check timestamp to Refresh and remove repeated readiness percentages and empty billing captions.
+
 ## 0.6.1
 
 - Identify the installed Claude Code version on reset reads. Keep surface eligibility separate from owned grants; an empty ineligible response does not establish zero or erase confirmed grants. Retain saved grants when the provider returns an in-band unavailable status.

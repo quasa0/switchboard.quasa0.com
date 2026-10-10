@@ -3,6 +3,64 @@ import XCTest
 @testable import SwitchboardCore
 
 final class CodexAccountRepositoryTests: CodexTestCase {
+    func testAllowanceMultiplierPersistsPerAccountWithoutReadingCredentialsAndSurvivesRecapture() throws {
+        let first = try snapshot(), second = try snapshot("b")
+        try seed(first)
+        try privateWrite(Data("model = \"synthetic-model\"\n".utf8), to: installation.configFile)
+        let a = try repository.capture(first), b = try repository.capture(second)
+        let authBefore = try Data(contentsOf: installation.authFile)
+        let configBefore = try Data(contentsOf: installation.configFile)
+        let secretsBefore = secrets.values, writesBefore = secrets.writes, deletesBefore = secrets.deletes
+        secrets.beforeRead = { _ in XCTFail("A display multiplier must not read credentials.") }
+        defer { secrets.beforeRead = nil }
+        try repository.withLock { try repository.setAllowanceMultiplier(b.id, multiplier: 10) }
+        var expected = b
+        expected.allowanceMultiplier = 10
+        let reopened = CodexAccountRepository(directory: repository.directory, secrets: secrets, installation: installation)
+        XCTAssertEqual(try reopened.accounts(), [a, expected])
+        XCTAssertEqual(secrets.values, secretsBefore)
+        XCTAssertEqual(secrets.writes, writesBefore)
+        XCTAssertEqual(secrets.deletes, deletesBefore)
+        XCTAssertEqual(try Data(contentsOf: installation.authFile), authBefore)
+        XCTAssertEqual(try Data(contentsOf: installation.configFile), configBefore)
+
+        secrets.beforeRead = nil
+        let recaptured = try reopened.capture(snapshot("b", token: "synthetic-multiplier-rotated", plan: "prolite"))
+        XCTAssertEqual(recaptured.allowanceMultiplier, 10)
+        XCTAssertEqual(recaptured.plan, "Pro Lite")
+        let afterCapture = secrets.values, afterCaptureWrites = secrets.writes
+        secrets.beforeRead = { _ in XCTFail("Clearing a display multiplier must not read credentials.") }
+        try reopened.withLock { try reopened.setAllowanceMultiplier(b.id, multiplier: nil) }
+        let cleared = try XCTUnwrap(reopened.accounts().first { $0.id == b.id })
+        XCTAssertNil(cleared.allowanceMultiplier)
+        XCTAssertEqual(SubscriptionProvider.chatGPT.planMultiplier(cleared.plan), 5)
+        XCTAssertEqual(try reopened.accounts().first { $0.id == a.id }, a)
+        XCTAssertEqual(secrets.values, afterCapture)
+        XCTAssertEqual(secrets.writes, afterCaptureWrites)
+        XCTAssertEqual(try Data(contentsOf: installation.authFile), authBefore)
+        XCTAssertEqual(try Data(contentsOf: installation.configFile), configBefore)
+    }
+
+    func testAllowanceMultiplierRejectsInvalidRangeOrMissingAccountWithoutChangingMetadata() throws {
+        let saved = try repository.capture(snapshot())
+        secrets.beforeRead = { _ in XCTFail("Multiplier validation must not read credentials.") }
+        defer { secrets.beforeRead = nil }
+        for value in [1, 100] {
+            try repository.withLock { try repository.setAllowanceMultiplier(saved.id, multiplier: value) }
+            XCTAssertEqual(try repository.accounts().first?.allowanceMultiplier, value)
+        }
+        let file = repository.directory.appendingPathComponent("accounts.json")
+        let before = try Data(contentsOf: file)
+        for value in [Int.min, -1, 0, 101, Int.max] {
+            XCTAssertThrowsError(try repository.withLock { try repository.setAllowanceMultiplier(saved.id, multiplier: value) })
+            XCTAssertEqual(try Data(contentsOf: file), before)
+        }
+        for value in [Int?(10), nil] {
+            XCTAssertThrowsError(try repository.withLock { try repository.setAllowanceMultiplier(UUID(), multiplier: value) })
+            XCTAssertEqual(try Data(contentsOf: file), before)
+        }
+    }
+
     func testAutomaticPeriodPersistsAndUpdatesWithoutReplacingManualRenewalOrLiveLogin() throws {
         let live = try snapshot()
         try seed(live)

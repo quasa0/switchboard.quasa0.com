@@ -3,6 +3,42 @@ import XCTest
 @testable import SwitchboardCore
 
 final class ModelsTests: RepositoryTestCase {
+    func testPlanMultipliersUseOnlyVerifiedProviderTiers() {
+        for plan in ["pro", "Pro · 1×"] {
+            XCTAssertEqual(SubscriptionProvider.claude.planMultiplier(plan), 1)
+        }
+        for plan in ["default_claude_max_5x", "Max 5×", "Max · 5×"] {
+            XCTAssertEqual(SubscriptionProvider.claude.planMultiplier(plan), 5)
+        }
+        for plan in ["default_claude_max_20x", "max20x", "Max · 20×"] {
+            XCTAssertEqual(SubscriptionProvider.claude.planMultiplier(plan), 20)
+        }
+        for plan in ["plus", "Plus"] {
+            XCTAssertEqual(SubscriptionProvider.chatGPT.planMultiplier(plan), 1)
+        }
+        for plan in ["prolite", "Pro Lite", " Pro Lite ", "Pro · 5×"] {
+            XCTAssertEqual(SubscriptionProvider.chatGPT.planMultiplier(plan), 5)
+        }
+        for plan in ["max", "default_claude_max_10x", "business", "", "custom_enterprise_plan"] {
+            XCTAssertNil(SubscriptionProvider.claude.planMultiplier(plan), plan)
+        }
+        for plan in ["pro", "Pro", "Pro · 10×", "Pro · 20×", "pro200", "promax", "pro_max", "business", "", "custom_enterprise_plan"] {
+            XCTAssertNil(SubscriptionProvider.chatGPT.planMultiplier(plan), plan)
+        }
+    }
+
+    func testManualAllowanceMultiplierRoundTripsWithoutChangingPlanOrUsage() throws {
+        let usage = UsageSnapshot(fiveHour: UsageWindow(utilization: 12, resetsAt: nil))
+        let saved = SavedAccount(label: "Personal", email: "synthetic@example.test", accountUUID: "account-a",
+            organizationUUID: "org-a", plan: "Pro", usage: usage, allowanceMultiplier: 10)
+        let decoded = try JSONDecoder().decode(SavedAccount.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(decoded, saved)
+        XCTAssertEqual(decoded.allowanceMultiplier, 10)
+        XCTAssertEqual(decoded.plan, "Pro")
+        XCTAssertEqual(decoded.usage, usage)
+        XCTAssertNil(SubscriptionProvider.chatGPT.planMultiplier(decoded.plan))
+    }
+
     func testPlanNamesAreDerivedFromRateLimitTier() throws {
         XCTAssertEqual(try snapshot().validated().0.plan, "Max · 20×")
         XCTAssertEqual(try snapshot(tier: "default_claude_max_5x").validated().0.plan, "Max · 5×")
@@ -59,6 +95,7 @@ final class ModelsTests: RepositoryTestCase {
             addedAt: Date(timeIntervalSinceReferenceDate: 0)))
         XCTAssertNil(decoded.renewalAt)
         XCTAssertNil(decoded.subscriptionPeriod)
+        XCTAssertNil(decoded.allowanceMultiplier)
     }
 
     func testAutomaticPeriodAndManualRenewalRemainIndependentInSavedMetadata() throws {

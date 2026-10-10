@@ -8,6 +8,7 @@ protocol SubscriptionEngine: Actor {
     func activate(_ id: UUID) async throws
     func rename(_ id: UUID, label: String) async throws
     func setRenewal(_ id: UUID, date: Date?) async throws
+    func setAllowanceMultiplier(_ id: UUID, multiplier: Int?) async throws
     func setClaudeBilling(_ id: UUID, billing: ClaudeBillingSnapshot) async throws
     func remove(_ id: UUID) async throws
     func usage(_ id: UUID) async throws

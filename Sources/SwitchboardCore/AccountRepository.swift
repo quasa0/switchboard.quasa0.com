@@ -145,6 +145,18 @@ public final class AccountRepository {
         try save(accounts)
     }
 
+    public func setAllowanceMultiplier(_ id: UUID, multiplier: Int?) throws {
+        if let multiplier, !SavedAccount.allowanceMultiplierRange.contains(multiplier) {
+            throw SwitchboardError.message("Enter an allowance multiplier from 1 to 100.")
+        }
+        var accounts = try accounts()
+        guard let index = accounts.firstIndex(where: { $0.id == id }) else {
+            throw SwitchboardError.message("This account is no longer saved.")
+        }
+        accounts[index].allowanceMultiplier = multiplier
+        try save(accounts)
+    }
+
     public func setClaudeBilling(_ id: UUID, billing: ClaudeBillingSnapshot) throws {
         var accounts = try accounts()
         guard let index = accounts.firstIndex(where: { $0.id == id }) else {
@@ -190,6 +202,8 @@ public final class AccountRepository {
         if updated.claudeResetReadFailed == true, updated.claudeResetSnapshot == nil {
             updated.claudeResetSnapshot = accounts[index].usage?.claudeResetSnapshot
         }
+        updated.allowanceCalibration = UsageAllowanceCalibration.updated(previous: accounts[index].usage, usage: updated,
+            plan: SubscriptionProvider.claude.planLabel(updated.reportedPlan ?? accounts[index].plan))
         accounts[index].usage = updated
         try save(accounts)
     }

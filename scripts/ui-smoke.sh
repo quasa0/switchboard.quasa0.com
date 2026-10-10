@@ -65,6 +65,11 @@ expected = {
     "fable-enabled.png", "fable-enabled-dark.png", "switch-completed.png", "switching-minimum-width.png",
     "update-available.png", "update-downloading.png", "update-ready.png", "update-error.png",
     "restricted-resets.png", "restricted-resets-dark.png",
+    "calibrated-bars-light.png", "calibrated-bars-dark.png", "calibrated-bars-minimum-width.png",
+    "assumed-bars-light.png", "assumed-bars-dark.png", "assumed-bars-minimum-width.png",
+    "weekly-pace-light.png", "weekly-pace-dark.png", "weekly-pace-minimum-width.png",
+    "six-subscriptions.png",
+    "fable-without-five-hour.png",
 }
 if {entry["file"] for entry in report["renders"]} != expected:
     raise SystemExit("UI smoke did not render every required state.")

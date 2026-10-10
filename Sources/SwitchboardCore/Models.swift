@@ -1,6 +1,23 @@
 import Foundation
 
 public extension SubscriptionProvider {
+    /// Verified plan multiplier relative to the provider's baseline subscription.
+    /// A generic Max or Codex Pro plan name does not establish its allowance tier.
+    func planMultiplier(_ rawPlan: String) -> Int? {
+        let label = planLabel(rawPlan)
+        switch (self, label) {
+        case (.claude, "Pro · 1×"), (.chatGPT, "Plus"): return 1
+        // Pro Lite identifies the $100/5× tier. Generic Pro can identify either the new
+        // 10× tier or grandfathered 20×; its plan name cannot distinguish those accounts.
+        // https://x.com/thsottiaux/status/2104951965184925941
+        // https://github.com/openai/codex/issues/29243
+        // https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers
+        case (.claude, "Max · 5×"), (.chatGPT, "Pro Lite"): return 5
+        case (.claude, "Max · 20×"): return 20
+        default: return nil
+        }
+    }
+
     /// Formats provider plan names; only verified Claude tiers carry a multiplier.
     /// Accepts provider identifiers and display labels so cached metadata needs no credential refresh.
     func planLabel(_ rawPlan: String) -> String {
@@ -44,6 +61,7 @@ public extension SubscriptionProvider {
 }
 
 public struct SavedAccount: Codable, Identifiable, Equatable, Sendable {
+    public static let allowanceMultiplierRange = 1...100
     public var id: UUID
     public var label: String
     public var email: String
@@ -53,6 +71,8 @@ public struct SavedAccount: Codable, Identifiable, Equatable, Sendable {
     public var addedAt: Date
     public var lastUsedAt: Date?
     public var usage: UsageSnapshot?
+    /// An explicit display override. It does not change the provider's usage allowance.
+    public var allowanceMultiplier: Int?
     /// A renewal date entered by the user. Never inferred from token expiry or usage resets.
     public var renewalAt: Date?
     /// Automatic provider metadata. A manual renewalAt remains an explicit display override.
@@ -63,13 +83,15 @@ public struct SavedAccount: Codable, Identifiable, Equatable, Sendable {
     public init(id: UUID = UUID(), label: String, email: String, accountUUID: String,
                 organizationUUID: String, plan: String, addedAt: Date = Date(),
                 lastUsedAt: Date? = nil, usage: UsageSnapshot? = nil, renewalAt: Date? = nil,
-                subscriptionPeriod: SubscriptionPeriod? = nil, claudeBilling: ClaudeBillingSnapshot? = nil) {
+                subscriptionPeriod: SubscriptionPeriod? = nil, claudeBilling: ClaudeBillingSnapshot? = nil,
+                allowanceMultiplier: Int? = nil) {
         self.id = id; self.label = label; self.email = email
         self.accountUUID = accountUUID; self.organizationUUID = organizationUUID
         self.plan = plan; self.addedAt = addedAt; self.lastUsedAt = lastUsedAt; self.usage = usage
         self.renewalAt = renewalAt
         self.subscriptionPeriod = subscriptionPeriod
         self.claudeBilling = claudeBilling
+        self.allowanceMultiplier = allowanceMultiplier
     }
     public var initials: String {
         let words = label.split(separator: " ")
@@ -100,12 +122,14 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
     public var reportedPlan: String?
     public var claudeResetSnapshot: ClaudeResetSnapshot?
     public var claudeResetReadFailed: Bool?
+    /// Optional evidence learned from successive general-usage reads; not provider-reported quota.
+    public var allowanceCalibration: UsageAllowanceCalibration?
     public init(fiveHour: UsageWindow? = nil, sevenDay: UsageWindow? = nil,
                 sevenDaySonnet: UsageWindow? = nil, sevenDayOpus: UsageWindow? = nil,
                 fetchedAt: Date = Date(), modelScoped: [NamedUsageWindow] = [],
                 manualResets: ManualResetSummary? = nil, creditBalances: [UsageCreditBalance]? = nil,
                 reportedPlan: String? = nil, claudeResetSnapshot: ClaudeResetSnapshot? = nil,
-                claudeResetReadFailed: Bool? = nil) {
+                claudeResetReadFailed: Bool? = nil, allowanceCalibration: UsageAllowanceCalibration? = nil) {
         self.fiveHour = fiveHour; self.sevenDay = sevenDay
         self.sevenDaySonnet = sevenDaySonnet; self.sevenDayOpus = sevenDayOpus
         self.fetchedAt = fetchedAt
@@ -115,6 +139,7 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
         self.reportedPlan = reportedPlan
         self.claudeResetSnapshot = claudeResetSnapshot
         self.claudeResetReadFailed = claudeResetReadFailed
+        self.allowanceCalibration = allowanceCalibration
     }
 }
 

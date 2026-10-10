@@ -241,6 +241,9 @@ struct UIVerificationError: LocalizedError {
             records.append(try await UIPreviewRenderer.render(model: fable, state: .accounts,
                 to: output.appendingPathComponent(dark ? "fable-enabled-dark.png" : "fable-enabled.png"), dark: dark))
         }
+        for index in fable.claude.accounts.indices { fable.claude.accounts[index].usage?.fiveHour = nil }
+        records.append(try await UIPreviewRenderer.render(model: fable, state: .missingFiveHour,
+            to: output.appendingPathComponent("fable-without-five-hour.png"), dark: true))
         let completed = DashboardModel(demo: true)
         for providerModel in completed.providers { await providerModel.switchAccount(providerModel.accounts[1]) }
         records.append(try await UIPreviewRenderer.render(model: completed, state: .accounts,
@@ -344,6 +347,88 @@ struct UIVerificationError: LocalizedError {
         records.append(try await UIPreviewRenderer.render(model: automaticBilling, state: .accounts,
             to: output.appendingPathComponent("automatic-billing.png"), dark: true))
 
+        let assumed = DashboardModel(demo: true)
+        for index in assumed.claude.accounts.indices {
+            assumed.claude.accounts[index].usage?.allowanceCalibration = nil
+            assumed.claude.accounts[index].usage?.fiveHour?.utilization = index == 0 ? 40 : 0
+            assumed.claude.accounts[index].usage?.sevenDay?.utilization = index == 0 ? 25 : 96
+        }
+        assumed.chatGPT.accounts[1].usage?.fiveHour = .init(utilization: 40,
+            resetsAt: Date().addingTimeInterval(2 * 3600))
+        for (name, dark, width, height) in [
+            ("assumed-bars-light", false, CGFloat(1120), CGFloat(1000)),
+            ("assumed-bars-dark", true, CGFloat(1120), CGFloat(1000)),
+            ("assumed-bars-minimum-width", true, CGFloat(620), CGFloat(1100))
+        ] {
+            records.append(try await UIPreviewRenderer.render(model: assumed, state: .accounts,
+                to: output.appendingPathComponent("\(name).png"), width: width, height: height, dark: dark))
+        }
+
+        let calibrated = DashboardModel(demo: true)
+        let measuredNow = Date()
+        for index in calibrated.claude.accounts.indices {
+            if let usage = calibrated.claude.accounts[index].usage {
+                calibrated.claude.accounts[index].usage = try calibratedUsage(usage, now: measuredNow,
+                    weeklyStart: index == 0 ? 0 : 80)
+            }
+        }
+        calibrated.chatGPT.accounts[0].allowanceMultiplier = 10
+        if let usage = calibrated.chatGPT.accounts[1].usage {
+            calibrated.chatGPT.accounts[1].usage = try calibratedUsage(usage, now: measuredNow, weeklyStart: 0)
+        }
+        for (name, dark, width, height) in [
+            ("calibrated-bars-light", false, CGFloat(1120), CGFloat(1000)),
+            ("calibrated-bars-dark", true, CGFloat(1120), CGFloat(1000)),
+            ("calibrated-bars-minimum-width", true, CGFloat(620), CGFloat(1100))
+        ] {
+            records.append(try await UIPreviewRenderer.render(model: calibrated, state: .accounts,
+                to: output.appendingPathComponent("\(name).png"), width: width, height: height, dark: dark))
+        }
+
+        let paced = DashboardModel(demo: true)
+        let paceNow = Date()
+        let halfWeek = WeeklyUsagePace.windowDuration / 2
+        for model in paced.providers {
+            for index in model.accounts.indices {
+                model.accounts[index].usage?.sevenDay = .init(utilization: index == 0 ? 30 : 70,
+                    resetsAt: paceNow.addingTimeInterval(halfWeek))
+            }
+        }
+        // Also verify the pace tick for a Codex account with no five-hour window.
+        paced.chatGPT.accounts[0].usage?.fiveHour = nil
+        for (name, dark, width, height) in [
+            ("weekly-pace-light", false, CGFloat(1120), CGFloat(1100)),
+            ("weekly-pace-dark", true, CGFloat(1120), CGFloat(1100)),
+            ("weekly-pace-minimum-width", true, CGFloat(620), CGFloat(1200))
+        ] {
+            records.append(try await UIPreviewRenderer.render(model: paced, state: .accounts,
+                to: output.appendingPathComponent("\(name).png"), width: width, height: height, dark: dark))
+        }
+
+        let six = DashboardModel(demo: true)
+        let template = six.claude.accounts[0]
+        six.chatGPT.accounts = []; six.chatGPT.activeID = nil; six.chatGPT.current = nil
+        six.claude.accounts = (1...6).reversed().map { rank in
+            var account = template
+            account.id = UUID(); account.label = "Subscription \(rank)"
+            account.email = "account\(rank)@synthetic.example"
+            account.accountUUID = "synthetic-six-\(rank)"
+            account.allowanceMultiplier = rank.isMultiple(of: 2) ? 5 : 20
+            account.usage?.fetchedAt = measuredNow
+            account.usage?.fiveHour = UsageWindow(utilization: rank == 1 ? 100 : Double(rank * 3),
+                resetsAt: measuredNow.addingTimeInterval(2 * 3600))
+            account.usage?.sevenDay = UsageWindow(utilization: Double(7 - rank) * 10,
+                resetsAt: measuredNow.addingTimeInterval(Double(rank) * 86_400))
+            return account
+        }
+        six.claude.activeID = six.claude.accounts[0].id
+        let ordered = AccountReadiness.orderedAccounts(accounts: six.claude.accounts, now: measuredNow)
+        try require(ordered.map(\.label) == (1...6).map { "Subscription \($0)" } &&
+                    AccountReadiness.recommendation(accounts: six.claude.accounts, now: measuredNow) == ordered[1].id,
+                    "Six subscriptions must sort by weekly deadline and skip the exhausted earliest account.")
+        records.append(try await UIPreviewRenderer.render(model: six, state: .accounts,
+            to: output.appendingPathComponent("six-subscriptions.png"), height: 1600, dark: true))
+
         for status: DesktopUpdateState.Status in [.available, .downloading, .ready, .error] {
             let dashboard = DashboardModel(demo: true)
             var state = DesktopUpdateState(status: status)
@@ -355,7 +440,9 @@ struct UIVerificationError: LocalizedError {
         return UISmokeReport(credentialAccess: false,
             assertions: ["Every UI flag selects demo before model initialization", "No account engines in preview dashboards",
                          "Both providers and active accounts coexist", "Each provider switch updates only its own identity",
-                         "ChatGPT sample plans distinguish Pro 20× and Pro 5×",
+                         "ChatGPT preserves ambiguous Pro identifiers and explicit multiplier metadata",
+                         "Qualified five-hour bars preserve weekly alignment and clamp to remaining weekly allowance",
+                         "Six subscriptions sort by weekly deadline and skip exhausted earlier accounts",
                          "Manual reset counts preserve unavailable, zero, capped details, due dates, and no expiry",
                          "Automatic billing distinguishes renewal certainty, elapsed periods, and unavailable dates",
                          "Manual renewal overrides take precedence and clearing restores automatic dates",
@@ -382,6 +469,15 @@ struct UIVerificationError: LocalizedError {
                         "A \(provider.rawValue) operation changed its sibling provider's accounts or identity.")
         }
         let first = selected.accounts[0], second = selected.accounts[1]
+        await selected.setAllowanceMultiplier(account: first, multiplier: 10)
+        try require(selected.accounts[0].allowanceMultiplier == 10 &&
+                    selected.accounts[0].usage == first.usage && selected.accounts[0].plan == first.plan,
+                    "A display multiplier must preserve the reported plan and usage.")
+        try siblingUnchanged()
+        await selected.setAllowanceMultiplier(account: selected.accounts[0], multiplier: nil)
+        try require(selected.accounts[0].allowanceMultiplier == nil,
+                    "Automatic multiplier must clear the explicit override.")
+        try siblingUnchanged()
         let automaticDate = accountBillingDate(first)?.date
         let manualDate = Date().addingTimeInterval(60 * 86_400)
         await selected.setRenewal(account: first, date: manualDate)
@@ -419,6 +515,26 @@ struct UIVerificationError: LocalizedError {
         try require(!selected.loginInProgress && selected.isCredentialFreePreview,
                     "Preview sign-in attempted to start a real login.")
         try siblingUnchanged()
+    }
+
+    private static func calibratedUsage(_ base: UsageSnapshot, now: Date,
+                                        weeklyStart: Double) throws -> UsageSnapshot {
+        var previous: UsageSnapshot?
+        for index in 0...4 {
+            var usage = base
+            usage.fetchedAt = now.addingTimeInterval(Double(index - 4) * 300)
+            usage.fiveHour = UsageWindow(utilization: Double(index * 20),
+                resetsAt: now.addingTimeInterval(2 * 3600))
+            usage.sevenDay = UsageWindow(utilization: weeklyStart + Double(index * 4),
+                resetsAt: now.addingTimeInterval(2 * 86_400))
+            usage.allowanceCalibration = UsageAllowanceCalibration.updated(previous: previous, usage: usage, plan: "Max · 20×")
+            previous = usage
+        }
+        guard let usage = previous, let estimate = usage.allowanceCalibration?.estimate(at: now),
+              abs(estimate.ratio - 0.2) < 0.00001 else {
+            throw UIVerificationError(message: "Synthetic paired readings did not qualify for a measured bar.")
+        }
+        return usage
     }
 
     private static func checkBillingPopup() async throws {

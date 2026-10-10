@@ -19,6 +19,9 @@ actor AccountEngine: SubscriptionEngine {
     }
     func rename(_ id: UUID, label: String) throws { try repository.withLock { try repository.rename(id, label: label) } }
     func setRenewal(_ id: UUID, date: Date?) throws { try repository.withLock { try repository.setRenewal(id, date: date) } }
+    func setAllowanceMultiplier(_ id: UUID, multiplier: Int?) throws {
+        try repository.withLock { try repository.setAllowanceMultiplier(id, multiplier: multiplier) }
+    }
     func setClaudeBilling(_ id: UUID, billing: ClaudeBillingSnapshot) throws {
         try repository.withLock { try repository.setClaudeBilling(id, billing: billing) }
     }
@@ -330,6 +333,18 @@ actor AccountEngine: SubscriptionEngine {
             if let engine { try await engine.setRenewal(account.id, date: date) }
             else if let index = accounts.firstIndex(where: { $0.id == account.id }) {
                 accounts[index].renewalAt = date
+            }
+        }
+    }
+    func setAllowanceMultiplier(account: SavedAccount, multiplier: Int?) async {
+        // A display override needs only saved metadata, not the selected CLI login.
+        await perform(checkLogin: false) {
+            if let multiplier, !SavedAccount.allowanceMultiplierRange.contains(multiplier) {
+                throw SwitchboardError.message("Enter an allowance multiplier from 1 to 100.")
+            }
+            if let engine { try await engine.setAllowanceMultiplier(account.id, multiplier: multiplier) }
+            else if let index = accounts.firstIndex(where: { $0.id == account.id }) {
+                accounts[index].allowanceMultiplier = multiplier
             }
         }
     }

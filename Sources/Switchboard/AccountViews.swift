@@ -170,29 +170,7 @@ struct AccountListView: View {
                     .foregroundStyle(Palette.muted)
             }
             Spacer(minLength: 12)
-            if !compact { TimelineView(.periodic(from: .now, by: 60)) { context in
-                Text(model.isDemo ? "Auto refresh · 5 min" : model.nextRefreshAt.map {
-                    "Next refresh \(dueInterval($0, now: context.date))"
-                } ?? "Auto refresh · 5 min")
-                .font(.system(size: 11))
-                .foregroundStyle(Palette.muted)
-            }.fixedSize() }
-            Button { Task { await model.refresh() } } label: {
-                HStack(spacing: 7) {
-                    ZStack {
-                        Image(systemName: "arrow.clockwise")
-                            .opacity(model.isRefreshing ? 0 : 1)
-                        if model.isRefreshing { ProgressView().controlSize(.mini) }
-                    }
-                    .frame(width: 14, height: 14)
-                    Text("Refresh all")
-                }
-            }
-            .buttonStyle(ActionButtonStyle(prominent: false, staticFeedback: true))
-            .help("Refresh all accounts and usage (⌘R)")
-            .accessibilityLabel("Refresh all accounts and usage")
-            .keyboardShortcut("r", modifiers: .command)
-            .disabled(model.isBlocked || isPresentingAccountAction)
+            refreshControl
 
             Menu {
                 Button("Add Claude account") { accountToAdd = .claude }
@@ -211,6 +189,50 @@ struct AccountListView: View {
         .padding(.horizontal, 24)
         .padding(.top, 12)
         .padding(.bottom, 12)
+    }
+
+    private var refreshControl: some View {
+        VStack(spacing: 4) {
+            Button { Task { await model.refresh() } } label: {
+                HStack(spacing: 7) {
+                    ZStack {
+                        Image(systemName: "arrow.clockwise")
+                            .opacity(model.isRefreshing ? 0 : 1)
+                        if model.isRefreshing { ProgressView().controlSize(.mini) }
+                    }
+                    .frame(width: 14, height: 14)
+                    Text("Refresh all")
+                }
+            }
+            .buttonStyle(ActionButtonStyle(prominent: false, staticFeedback: true))
+            .help("Refresh all accounts and usage (⌘R)")
+            .accessibilityLabel("Refresh all accounts and usage")
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(model.isBlocked || isPresentingAccountAction)
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                Text(refreshStatus(now: context.date))
+                    .font(.system(size: 10))
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .help("Usage refreshes automatically every five minutes. The timestamp is the oldest successful usage check across saved accounts.\(model.nextRefreshAt.map { " Next check: \($0.formatted(date: .abbreviated, time: .shortened))." } ?? "")")
+            }
+            .frame(height: 13)
+        }
+        .frame(width: 128)
+    }
+
+    private func refreshStatus(now: Date) -> String {
+        if model.isRefreshing || model.isLoading { return "Checking…" }
+        if model.providers.contains(where: { $0.loadError != nil || !$0.usageErrors.isEmpty }) {
+            return "Some checks failed"
+        }
+        let accounts = model.providers.flatMap(\.accounts)
+        let dates = accounts.compactMap { $0.usage?.fetchedAt }
+        guard !accounts.isEmpty, dates.count == accounts.count, let oldest = dates.min() else {
+            return "Auto refresh · 5 min"
+        }
+        return "Checked \(relativeDate(oldest, now: now))"
     }
 
     private var addAccountMenuLabel: some View {
@@ -303,11 +325,13 @@ private struct ProviderAccountSection: View {
     private var metricTitles: [String] {
         // Keep reported Fable slots in the grid even when their contents are hidden.
         let metrics = model.accounts.flatMap { accountUsageMetrics($0.usage, provider: model.provider, showsFable: true) }
-        let generalIDs = model.provider == .claude ? ["weekly", "five-hour"] : ["five-hour", "weekly"]
+        let generalIDs = ["weekly", "five-hour"]
         let ordered = generalIDs.flatMap { id in metrics.filter { $0.id == id } }
             + metrics.filter(\.isFeatured)
             + metrics.filter { !$0.isFeatured && $0.id != "five-hour" && $0.id != "weekly" }
-        return ordered.reduce(into: []) { titles, metric in
+        // Reserve both general lanes even when a provider omits one window. Fable and
+        // credits must not move sideways when that window appears on a later refresh.
+        return ordered.reduce(into: ["Weekly limit", "Five-hour limit"]) { titles, metric in
             if !titles.contains(metric.title) { titles.append(metric.title) }
         }
     }
@@ -338,7 +362,7 @@ private struct ProviderAccountSection: View {
                     decisionSummary(now: context.date)
                 }
                 VStack(spacing: 0) {
-                    ForEach(model.accounts) { account in
+                    ForEach(AccountReadiness.orderedAccounts(accounts: model.accounts)) { account in
                         AccountRow(
                             account: account,
                             provider: model.provider,
@@ -354,6 +378,7 @@ private struct ProviderAccountSection: View {
                             onSwitch: { Task { await model.switchAccount(account) } },
                             onRename: { onRename(account) },
                             onSetRenewal: { onSetRenewal(account) },
+                            onSetMultiplier: { multiplier in Task { await model.setAllowanceMultiplier(account: account, multiplier: multiplier) } },
                             onViewResets: { onViewResets(account) },
                             onConnectBilling: { connectingBilling = account },
                             onRemove: { onRemove(account) }
@@ -374,29 +399,27 @@ private struct ProviderAccountSection: View {
     @ViewBuilder
     private func decisionSummary(now: Date) -> some View {
         let recommendedID = AccountReadiness.recommendation(accounts: model.accounts,
-            failedIDs: Set(model.usageErrors.keys), now: now)
+            failedIDs: model.loadError == nil ? Set(model.usageErrors.keys) : Set(model.accounts.map(\.id)), now: now)
         if let account = model.accounts.first(where: { $0.id == recommendedID }) {
-            let readiness = AccountReadiness(usage: account.usage, now: now)
-            let mixedPlans = Set(model.accounts.map { model.provider.planLabel($0.usage?.reportedPlan ?? $0.plan) }).count > 1
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("\(mixedPlans ? "Most % left ·" : account.id == model.activeID ? "Stay on" : "Use") \(account.label)")
+                        Text("\(account.id == model.activeID ? "Stay on" : "Use") \(account.label)")
                             .font(.system(size: 16, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .help(account.label)
-                        Text("\(Int((readiness.remaining ?? 0).rounded()))% headroom")
+                        Text("\(Int((100 * (1 - (account.usage?.sevenDay?.fraction ?? 1))).rounded()))% weekly left")
                             .font(.system(size: 12)).foregroundStyle(Palette.muted).fixedSize()
                     }
-                    Text("\(mixedPlans ? "Different plans have different task budgets" : "Most general headroom")\(readiness.resetAt.map { " · \(readiness.limitingWindow ?? "Limit") \(resetCountdown($0, now: now).lowercased())" } ?? "")")
+                    Text("Weekly resets first\(account.usage?.sevenDay?.resetsAt.map { " · \(resetCountdown($0, now: now).lowercased())" } ?? "")")
                         .font(.system(size: 11)).foregroundStyle(Palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
             }
             .padding(.vertical, 3)
-            .help("Compares fresh general-window percentages, not task capacity across plans. Named model limits and credits are shown below. Equal percentages favor the earlier reset.")
+            .help("Use the fresh, usable account whose weekly allowance expires first. Accounts with exhausted, stale, or unavailable general limits are excluded. Equal weekly deadlines favor more general headroom.")
         } else {
             Text(model.isRefreshing ? "Checking which account is ready…" : "Check the limits below before switching.")
                 .font(.system(size: 14, weight: .medium))
@@ -689,6 +712,7 @@ private struct AccountRow: View {
     let onSwitch: () -> Void
     let onRename: () -> Void
     let onSetRenewal: () -> Void
+    let onSetMultiplier: (Int?) -> Void
     let onViewResets: () -> Void
     let onConnectBilling: () -> Void
     let onRemove: () -> Void
@@ -789,20 +813,13 @@ private struct AccountRow: View {
                     .truncationMode(.middle)
                     .help(account.email)
             }
-            HStack(spacing: 8) {
-                PlanBadge(label: provider.planLabel(account.usage?.reportedPlan ?? account.plan))
-                if let usage = account.usage {
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
-                        Text("\(usageError == nil ? "Checked" : "Saved") \(relativeDate(usage.fetchedAt, now: context.date))")
-                    }
-                    .font(.system(size: 10))
-                    .foregroundStyle(usageError == nil ? Palette.muted : Palette.danger)
-                    .lineLimit(1)
-                    .help("Last successful usage check: \(usage.fetchedAt.formatted(date: .complete, time: .shortened))")
-                }
+            if let multiplier = account.allowanceMultiplier ?? provider.planMultiplier(account.usage?.reportedPlan ?? account.plan) {
+                PlanBadge(label: "\(multiplier)×")
+                    .help("\(provider.planLabel(account.usage?.reportedPlan ?? account.plan)). \(account.allowanceMultiplier == nil ? "Provider-specific allowance multiplier." : "Account multiplier set in options.")")
             }
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 readinessLabel(now: context.date)
+                    .font(.system(size: 11, weight: .medium))
             }
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 if let billingDate = accountBillingDate(account, now: context.date) {
@@ -812,11 +829,6 @@ private struct AccountRow: View {
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .help(billingDate.explanation)
-                } else {
-                    Text("Billing date unavailable")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Palette.muted)
-                        .help("No subscription-period date was reported. You can enter a manual renewal override in account options.")
                 }
             }
         }
@@ -829,7 +841,17 @@ private struct AccountRow: View {
                       alignment: .leading, spacing: 18) {
                 ForEach(metricTitles, id: \.self) { title in
                     if let metric = metrics.first(where: { $0.title == title }) {
-                        UsageMeter(title: metric.title, window: metric.window)
+                        if metric.id == "weekly" {
+                            UsageMeter(title: metric.title, window: metric.window,
+                                fiveHour: account.usage?.fiveHour,
+                                calibration: account.usage?.allowanceCalibration,
+                                showsWeeklyPace: true)
+                        } else if metric.id == "five-hour", account.usage?.sevenDay != nil {
+                            // Both general windows share the weekly cell; keep the vacated column.
+                            Color.clear.frame(height: 1).accessibilityHidden(true)
+                        } else {
+                            UsageMeter(title: metric.title, window: metric.window)
+                        }
                     } else {
                         Color.clear.frame(height: 66).accessibilityHidden(true)
                     }
@@ -838,6 +860,11 @@ private struct AccountRow: View {
                     CreditBalanceView(balances: account.usage?.creditBalances)
                 }
                 if showsManualResets {
+                    // Finish the quota row before placing resets directly under the weekly meter.
+                    let quotaCellCount = metricTitles.count + (provider == .chatGPT ? 1 : 0)
+                    ForEach(0..<((3 - quotaCellCount % 3) % 3), id: \.self) { _ in
+                        Color.clear.frame(height: 1).accessibilityHidden(true)
+                    }
                     if provider == .claude {
                         ClaudeResetSummaryView(account: account)
                     } else {
@@ -851,18 +878,16 @@ private struct AccountRow: View {
         }
     }
 
+    @ViewBuilder
     private func readinessLabel(now: Date) -> some View {
         let readiness = AccountReadiness(usage: account.usage, failed: usageError != nil, now: now)
-        let text: String
-        let color: Color
         switch readiness.status {
-        case .ready: text = "Ready · \(Int((readiness.remaining ?? 0).rounded()))% \(readiness.limitingWindow ?? "") left"; color = Palette.ink
-        case .limited: text = "Low headroom · \(Int((readiness.remaining ?? 0).rounded()))% left"; color = Palette.warning
-        case .exhausted: text = "\(readiness.limitingWindow ?? "General") limit reached"; color = Palette.danger
-        case .stale: text = "Refresh needed"; color = Palette.warning
-        case .unknown: text = "General limits unavailable"; color = Palette.muted
+        case .ready: EmptyView()
+        case .limited: Text("Low headroom").foregroundStyle(Palette.warning)
+        case .exhausted: Text("\(readiness.limitingWindow ?? "General") limit reached").foregroundStyle(Palette.danger)
+        case .stale: Text("Refresh needed").foregroundStyle(Palette.warning)
+        case .unknown: Text("General limits unavailable").foregroundStyle(Palette.muted)
         }
-        return Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(color)
     }
 
     private var unavailableUsage: some View {
@@ -891,6 +916,18 @@ private struct AccountRow: View {
 
     private var options: some View {
         Menu {
+            Menu("Multiplier") {
+                Button { onSetMultiplier(nil) } label: {
+                    if account.allowanceMultiplier == nil { Label("Automatic", systemImage: "checkmark") }
+                    else { Text("Automatic") }
+                }
+                ForEach([1, 5, 10, 20, 25], id: \.self) { multiplier in
+                    Button { onSetMultiplier(multiplier) } label: {
+                        if account.allowanceMultiplier == multiplier { Label("\(multiplier)×", systemImage: "checkmark") }
+                        else { Text("\(multiplier)×") }
+                    }
+                }
+            }
             if provider == .claude {
                 Button(account.claudeBilling == nil ? "Connect billing…" : "Refresh billing…",
                        systemImage: "creditcard", action: onConnectBilling)
@@ -955,8 +992,13 @@ private struct AccountRow: View {
 }
 
 private struct UsageMeter: View {
+    private static let barHeight: CGFloat = 3
+
     let title: String
     let window: UsageWindow
+    var fiveHour: UsageWindow? = nil
+    var calibration: UsageAllowanceCalibration? = nil
+    var showsWeeklyPace = false
 
     private var color: Color {
         if window.fraction >= 1 { return Palette.danger }
@@ -982,16 +1024,58 @@ private struct UsageMeter: View {
             }
             .lineLimit(1)
             .minimumScaleFactor(0.85)
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Palette.faint.opacity(0.7))
-                    if window.fraction < 1 {
-                        Capsule().fill(color).frame(width: geometry.size.width * (1 - window.fraction))
+            if let fiveHour {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    let layout = UsageAllowanceMeterLayout(fiveHour: fiveHour, weekly: window,
+                        calibration: calibration, at: context.date)
+                    VStack(spacing: 5) {
+                        HStack(spacing: 4) {
+                            Text("5h ≈ · \(remainingPercentage(fiveHour))%")
+                                .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                                .lineLimit(1).minimumScaleFactor(0.85)
+                                .foregroundStyle(fiveHour.fraction >= 1 ? Palette.danger : Palette.muted)
+                            Spacer(minLength: 0)
+                            Text(fiveHour.resetsAt.map { dueInterval($0, now: context.date) } ?? "Reset unknown")
+                                .font(.system(size: 10)).foregroundStyle(Palette.muted)
+                                .lineLimit(1).minimumScaleFactor(0.85)
+                                .help(fiveHour.resetsAt?.formatted(date: .complete, time: .shortened) ?? "Five-hour reset time unavailable")
+                        }
+                        .help(layout.estimate.map {
+                            "Five-hour scale ≈\(($0.ratio * 100).formatted(.number.precision(.fractionLength(0...1))))% of weekly, estimated from this account's observed usage changes across \($0.intervalCount) intervals. Rounding bounds: \(($0.lowerBound * 100).formatted(.number.precision(.fractionLength(1))))–\(($0.upperBound * 100).formatted(.number.precision(.fractionLength(1))))%. These bounds do not cover model or provider accounting changes. This assumes both windows charge tasks consistently. The graphic is capped by remaining weekly allowance."
+                        } ?? "Five-hour scale ≈10% of weekly, assumed until enough consistent usage observations establish an account-specific estimate. This is a display assumption, not a provider-reported quota. Five-hour allowance: \(remainingPercentage(fiveHour))% remaining. The graphic is capped by remaining weekly allowance.")
+                        GeometryReader { geometry in
+                            let track = geometry.size.width * layout.trackWidth
+                            let remaining = geometry.size.width * layout.remainingWidth
+                            VStack(alignment: .leading, spacing: 4) {
+                                ZStack(alignment: .trailing) {
+                                    Capsule().fill(Palette.faint.opacity(0.7)).frame(width: track)
+                                    if remaining > 0 {
+                                        Capsule().fill(meterColor(fiveHour)).frame(width: remaining)
+                                    }
+                                }
+                                .frame(width: track, height: Self.barHeight)
+                                .offset(x: geometry.size.width * layout.offset)
+                                allowanceBar(at: context.date)
+                            }
+                        }
+                        .frame(height: Self.barHeight * 2 + 4)
                     }
                 }
+            } else {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    allowanceBar(at: context.date)
+                }
+                .frame(height: Self.barHeight)
             }
-            .frame(height: 4)
-            .accessibilityHidden(true)
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                if showsWeeklyPace, let pace = WeeklyUsagePace(weekly: window, at: context.date) {
+                    Text(paceLabel(pace))
+                        .font(.system(size: 10, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(pace.position == .even ? Palette.muted : Palette.warning)
+                        .lineLimit(1).minimumScaleFactor(0.85)
+                        .help(paceExplanation(pace))
+                }
+            }
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(resetCountdown(window.resetsAt, now: context.date))
@@ -1007,6 +1091,53 @@ private struct UsageMeter: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func meterColor(_ window: UsageWindow) -> Color {
+        window.fraction >= 1 ? Palette.danger : window.fraction >= 0.9 ? Palette.warning : Palette.meter
+    }
+
+    private func allowanceBar(at now: Date) -> some View {
+        let pace = showsWeeklyPace ? WeeklyUsagePace(weekly: window, at: now) : nil
+        return GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Palette.faint.opacity(0.7))
+                Capsule().fill(color).frame(width: geometry.size.width * (1 - window.fraction))
+            }
+            .frame(height: Self.barHeight)
+            .overlay(alignment: .leading) {
+                if let pace {
+                    // Overlay the tick so its height cannot expand either capsule's layout.
+                    Rectangle().fill(Palette.accentText)
+                        .frame(width: 2, height: 7)
+                        .overlay(Rectangle().stroke(Palette.paper, lineWidth: 1))
+                        .offset(x: geometry.size.width * pace.expectedRemaining - 1)
+                }
+            }
+        }
+        .frame(height: Self.barHeight)
+        .accessibilityHidden(true)
+        .help(pace.map(paceExplanation) ?? "\(remainingPercentage(window))% remaining")
+    }
+
+    private func paceLabel(_ pace: WeeklyUsagePace) -> String {
+        let points = abs(pace.differencePoints).formatted(.number.precision(.fractionLength(0)))
+        switch pace.position {
+        case .under: return "\(points)pp under pace"
+        case .even: return "On weekly pace"
+        case .over: return "\(points)pp over pace"
+        }
+    }
+
+    private func paceExplanation(_ pace: WeeklyUsagePace) -> String {
+        let expected = (pace.expectedRemaining * 100).formatted(.number.precision(.fractionLength(0...1)))
+        let risk: String
+        switch pace.position {
+        case .under: risk = "Use is below even pace. Some weekly allowance may expire unused if this pace continues."
+        case .even: risk = "Use is within one percentage point of even pace."
+        case .over: risk = "Use is above even pace. Weekly allowance may run out before reset if this pace continues."
+        }
+        return "The blue tick marks \(expected)% remaining with equal use over the seven days before reset. The available bar ending to its right means under pace; ending to its left means over pace. \(risk) This compares the displayed usage with a linear baseline, not a prediction of future usage."
     }
 }
 
@@ -1053,16 +1184,18 @@ private struct ClaudeResetSummaryView: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             VStack(alignment: .leading, spacing: 7) {
-                Text("Manual resets").font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.muted)
                 if let snapshot = account.claudeResets {
                     let grants = snapshot.unexpiredGrants(at: context.date)
-                    if !grants.isEmpty {
-                        ForEach(grants) { grant in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("\(grant.title) · \(grant.resetsLeft) \(snapshot.eligible && grant.isAvailable(at: context.date) ? "available" : "unused")")
-                                    .font(.system(size: 13, weight: .semibold))
-                                Text(grant.expiresAt.map { "Expires \(compactDueDate($0))" } ?? "Expiry not reported")
-                                    .font(.system(size: 11)).foregroundStyle(Palette.muted)
+                    if !grants.isEmpty || snapshot.confirmsGrantInventory {
+                        ResetCountView(count: grants.reduce(0) { $0 + $1.resetsLeft },
+                            label: snapshot.eligible && grants.allSatisfy { $0.isAvailable(at: context.date) } ? "available" : "unused")
+                        ForEach(Array(grants.enumerated()), id: \.element.id) { index, grant in
+                            VStack(alignment: .leading, spacing: 3) {
+                                let firstNumber = grants.prefix(index).reduce(1) { $0 + $1.resetsLeft }
+                                let lastNumber = firstNumber + grant.resetsLeft - 1
+                                ResetExpiryRow(title: firstNumber == lastNumber ? "\(firstNumber)" : "\(firstNumber)–\(lastNumber)",
+                                    expiry: grant.expiresAt, now: context.date, missingExpiry: "Expiry not reported",
+                                    explanation: "\(grant.title). \(grant.resetsLeft) unused. \(grant.expiresAt.map { "Expires \($0.formatted(date: .complete, time: .shortened))." } ?? "Expiry not reported.")")
                                 if grant.paused {
                                     Text("Paused").font(.system(size: 10)).foregroundStyle(Palette.muted)
                                 } else if let start = grant.startsAt, start > context.date {
@@ -1072,10 +1205,8 @@ private struct ClaudeResetSummaryView: View {
                                 }
                             }
                         }
-                    } else if snapshot.confirmsGrantInventory {
-                        Text("None available").font(.system(size: 12)).foregroundStyle(Palette.muted)
                     } else {
-                        Text("Not confirmed").font(.system(size: 12)).foregroundStyle(Palette.muted)
+                        Text("Manual resets not confirmed").font(.system(size: 12)).foregroundStyle(Palette.muted)
                         Text("Connect billing to check Claude web resets")
                             .font(.system(size: 10)).foregroundStyle(Palette.muted)
                             .help("Claude Code did not report an account-wide reset balance.\(snapshot.ineligibleReason.map { " Provider reason: \($0)." } ?? "")")
@@ -1084,7 +1215,7 @@ private struct ClaudeResetSummaryView: View {
                         Text("Saved reset data · Refresh needed").font(.system(size: 10)).foregroundStyle(Palette.warning)
                     }
                 } else {
-                    Text("Unavailable").font(.system(size: 12)).foregroundStyle(Palette.muted)
+                    Text("Manual resets unavailable").font(.system(size: 12)).foregroundStyle(Palette.muted)
                     Text(account.claudeResetsReadFailed ? "Reset check failed" : "Refresh usage to check resets")
                         .font(.system(size: 10)).foregroundStyle(Palette.muted)
                 }
@@ -1105,47 +1236,13 @@ private struct ManualResetSummaryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Manual resets")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Palette.muted)
             if let summary {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text("\(summary.availableCount)")
-                        .font(.system(size: 15, weight: .semibold))
-                        .monospacedDigit()
-                    Text("available")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Palette.muted)
-                }
+                ResetCountView(count: summary.availableCount, label: "available")
                 ForEach(Array(availableCredits.enumerated()), id: \.offset) { index, credit in
-                    if let expiry = credit.expiresAt {
-                        TimelineView(.periodic(from: .now, by: 60)) { context in
-                            ViewThatFits(in: .horizontal) {
-                                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                    Text("Reset \(index + 1) · \(expiry > context.date ? dueInterval(expiry, now: context.date) : "expired")")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(expiry > context.date ? Palette.ink : Palette.muted)
-                                    Text("· \(compactDueDate(expiry))")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Palette.muted)
-                                }
-                                .fixedSize(horizontal: true, vertical: false)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("Reset \(index + 1) · \(expiry > context.date ? dueInterval(expiry, now: context.date) : "expired")")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(expiry > context.date ? Palette.ink : Palette.muted)
-                                    Text(compactDueDate(expiry))
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Palette.muted)
-                                }
-                            }
-                            .lineLimit(1)
-                            .help("Reset \(index + 1) expires \(expiry.formatted(date: .complete, time: .shortened)). Status reported by provider: \(credit.status).")
-                        }
-                    } else {
-                        Text("Reset \(index + 1) · No expiry")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Palette.muted)
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        ResetExpiryRow(title: "\(index + 1)", expiry: credit.expiresAt,
+                            now: context.date, missingExpiry: "No expiry",
+                            explanation: "Reset \(index + 1). \(credit.expiresAt.map { "Expires \($0.formatted(date: .complete, time: .shortened))." } ?? "No expiry.") Status reported by provider: \(credit.status).")
                     }
                 }
                 if summary.credits == nil {
@@ -1158,12 +1255,66 @@ private struct ManualResetSummaryView: View {
                         .foregroundStyle(Palette.muted)
                 }
             } else {
-                Text("Unavailable")
+                Text("Manual resets unavailable")
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.muted)
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+}
+
+private struct ResetCountView: View {
+    let count: Int
+    let label: String
+
+    var body: some View {
+        Text("\(count) Manual \(count == 1 ? "reset" : "resets") \(label)\(count > 0 ? ":" : "")")
+            .font(.system(size: 11, weight: .medium)).monospacedDigit()
+            .foregroundStyle(Palette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct ResetExpiryRow: View {
+    let title: String
+    let expiry: Date?
+    let now: Date
+    let missingExpiry: String
+    let explanation: String
+
+    var body: some View {
+        Group {
+            if let expiry {
+                Text("\(title). \(expiryCountdown(expiry)) (\(expiryDate(expiry)))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(expiry > now ? Palette.ink : Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("\(title). \(missingExpiry)").font(.system(size: 11)).foregroundStyle(Palette.muted)
+            }
+        }
+        .help(explanation)
+    }
+
+    private func expiryCountdown(_ expiry: Date) -> String {
+        let seconds = expiry.timeIntervalSince(now)
+        guard seconds > 0 else { return "Expired" }
+        let days = Int(seconds / 86_400)
+        if days > 0 { return "Expires in \(days) \(days == 1 ? "day" : "days")" }
+        let hours = Int(seconds / 3_600)
+        if hours > 0 { return "Expires in \(hours) \(hours == 1 ? "hour" : "hours")" }
+        let minutes = Int(seconds / 60)
+        if minutes > 0 { return "Expires in \(minutes) \(minutes == 1 ? "minute" : "minutes")" }
+        return "Expires in less than a minute"
+    }
+
+    private func expiryDate(_ expiry: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "MMM d, 'at' HH:mm"
+        return formatter.string(from: expiry)
     }
 }
 
@@ -1357,7 +1508,9 @@ private struct AddAccountSheet: View {
                         Text(current.email).font(.system(size: 13, weight: .medium)).textSelection(.enabled)
                     }
                     Spacer()
-                    PlanBadge(label: model.provider.planLabel(current.plan))
+                    if let multiplier = model.provider.planMultiplier(current.plan) {
+                        PlanBadge(label: "\(multiplier)×")
+                    }
                 }
                 .padding(16)
                 .background(Palette.paper, in: RoundedRectangle(cornerRadius: 12))
