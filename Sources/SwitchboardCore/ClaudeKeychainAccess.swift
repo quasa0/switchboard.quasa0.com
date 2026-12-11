@@ -172,10 +172,14 @@ extension KeychainStore {
 struct ClaudeCredentialHelper {
     let executable: URL
     let timeout: TimeInterval
+    /// Names the provider in user-facing errors. Other providers reuse this helper's process handling.
+    let subject: String
 
-    init(executable: URL = URL(fileURLWithPath: "/usr/bin/security"), timeout: TimeInterval = 5) {
+    init(executable: URL = URL(fileURLWithPath: "/usr/bin/security"), timeout: TimeInterval = 5,
+         subject: String = "Claude's") {
         self.executable = executable
         self.timeout = timeout
+        self.subject = subject
     }
 
     func read(service: String, account: String) throws -> Data? {
@@ -250,7 +254,7 @@ struct ClaudeCredentialHelper {
         }
     }
 
-    private func run(arguments: [String], input: Data? = nil) throws -> (status: Int32, data: Data) {
+    func run(arguments: [String], input: Data? = nil) throws -> (status: Int32, data: Data) {
         let process = Process()
         let output = Pipe()
         let inputPipe = input == nil ? nil : Pipe()
@@ -297,7 +301,7 @@ struct ClaudeCredentialHelper {
             if count > 0 {
                 data.append(contentsOf: buffer.prefix(count))
                 guard data.count <= 1_048_576 else {
-                    throw SwitchboardError.message("Claude's Keychain helper returned excessive output.")
+                    throw SwitchboardError.message("\(subject) Keychain helper returned excessive output.")
                 }
             } else if count == 0 { reachedEOF = true }
             else if errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR {
@@ -307,7 +311,7 @@ struct ClaudeCredentialHelper {
             usleep(10_000)
         }
         guard reachedEOF, !process.isRunning else {
-            throw SwitchboardError.message("Claude's Keychain helper timed out. Unlock your login Keychain and allow its access prompt, then refresh.")
+            throw SwitchboardError.message("\(subject) Keychain helper timed out. Unlock your login Keychain and allow its access prompt, then refresh.")
         }
         process.waitUntilExit()
         return (process.terminationStatus, data)

@@ -11,7 +11,8 @@ public struct AccountReadiness: Equatable, Sendable {
 
     public init(usage: UsageSnapshot?, failed: Bool = false, now: Date = Date()) {
         let windows: [(String, UsageWindow)] = [
-            usage?.fiveHour.map { ("5h", $0) }, usage?.sevenDay.map { ("Weekly", $0) }
+            usage?.fiveHour.map { ("5h", $0) }, usage?.sevenDay.map { ("Weekly", $0) },
+            usage?.billingPeriod.map { ("Billing-period", $0) }
         ].compactMap { $0 }
         windowIDs = Set(windows.map(\.0))
         let tightest = windows.min { $0.1.fraction > $1.1.fraction }
@@ -33,7 +34,7 @@ public struct AccountReadiness: Equatable, Sendable {
         let candidates = accounts.enumerated().compactMap { index, account -> (id: UUID, deadline: Date, remaining: Double, index: Int)? in
             let readiness = AccountReadiness(usage: account.usage, failed: failedIDs.contains(account.id), now: now)
             guard readiness.status == .ready || readiness.status == .limited,
-                  let deadline = account.usage?.sevenDay?.resetsAt, deadline > now,
+                  let deadline = account.usage?.deadlineWindow?.resetsAt, deadline > now,
                   let remaining = readiness.remaining else { return nil }
             return (account.id, deadline, remaining, index)
         }
@@ -49,7 +50,7 @@ public struct AccountReadiness: Equatable, Sendable {
     /// Display deadline order stays independent of usage, freshness, and account switching.
     public static func orderedAccounts(accounts: [SavedAccount], now: Date = Date()) -> [SavedAccount] {
         let rows = accounts.enumerated().map { index, account in
-            (account: account, deadline: account.usage?.sevenDay?.resetsAt.flatMap { $0 > now ? $0 : nil }, index: index)
+            (account: account, deadline: account.usage?.deadlineWindow?.resetsAt.flatMap { $0 > now ? $0 : nil }, index: index)
         }
         return rows.sorted {
             if let left = $0.deadline, let right = $1.deadline {

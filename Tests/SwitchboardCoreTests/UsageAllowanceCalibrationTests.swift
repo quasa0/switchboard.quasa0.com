@@ -334,7 +334,8 @@ final class UsageAllowanceCalibrationTests: XCTestCase {
             organizationUUID: "synthetic-org", plan: "pro")
         let other = SavedAccount(label: "Other", email: "other@example.test", accountUUID: "synthetic-b",
             organizationUUID: "synthetic-org", plan: "pro")
-        for provider in SubscriptionProvider.allCases {
+        // Only Claude and Codex learn a five-hour scale. Other providers report independent windows.
+        for provider in [SubscriptionProvider.claude, .chatGPT] {
             let directory = root.appendingPathComponent(provider.rawValue)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try privateWrite(JSONEncoder().encode([selected, other]), to: directory.appendingPathComponent("accounts.json"))
@@ -353,6 +354,8 @@ final class UsageAllowanceCalibrationTests: XCTestCase {
                 update = { usage in try repository.withLock { try repository.updateUsage(selected.id, usage: usage) } }
                 read = { try CodexAccountRepository(directory: directory, secrets: secrets,
                     installation: repository.live.installation).accounts() }
+            default:
+                preconditionFailure("Calibration is limited to providers with a combined five-hour meter.")
             }
             for index in 0...4 { try update(sample(Double(index * 20), Double(index * 2), minute: Double(index * 5))) }
             let accounts = try read()

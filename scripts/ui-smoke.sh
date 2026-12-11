@@ -60,7 +60,7 @@ if report.get("credentialAccess") is not False or report.get("quitCleanupPassed"
 expected = {
     "accounts-light.png", "accounts-dark.png", "empty.png", "loading.png",
     "error.png", "unavailable.png", "exhausted.png", "switching.png", "long-label.png", "minimum-width.png",
-    "missing-five-hour.png", "five-hour-restored.png", "one-provider-error.png", "only-claude.png", "only-chatgpt.png",
+    "missing-five-hour.png", "five-hour-restored.png", "one-provider-error.png", "only-claude.png", "only-chatgpt.png", "only-antigravity.png", "only-grok.png", "only-cursor.png",
     "manual-reset-states.png", "automatic-billing.png",
     "fable-enabled.png", "fable-enabled-dark.png", "switch-completed.png", "switching-minimum-width.png",
     "update-available.png", "update-downloading.png", "update-ready.png", "update-error.png",

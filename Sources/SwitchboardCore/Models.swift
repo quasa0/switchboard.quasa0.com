@@ -23,6 +23,7 @@ public extension SubscriptionProvider {
     func planLabel(_ rawPlan: String) -> String {
         let trimmed = rawPlan.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = trimmed.lowercased().replacingOccurrences(of: "×", with: "x")
+            .replacingOccurrences(of: "+", with: "plus")
             .filter { $0.isLetter || $0.isNumber }
         switch self {
         case .claude:
@@ -51,8 +52,38 @@ public extension SubscriptionProvider {
             case "chatgpt": return "ChatGPT"
             default: break
             }
+        case .grok:
+            // Tier IDs come from the Grok Build client; display names pass through unchanged.
+            switch key {
+            case "xbasic": return "X Basic"
+            case "xpremium": return "X Premium"
+            case "xpremiumplus": return "X Premium+"
+            case "supergroklite": return "SuperGrok Lite"
+            case "supergrok": return "SuperGrok"
+            case "supergrokheavy": return "SuperGrok Heavy"
+            default: break
+            }
+        case .cursor:
+            // Cursor reports plan names from its server. Only well-known lowercase IDs are normalized.
+            switch key {
+            case "free", "hobby": return "Hobby"
+            case "freetrial": return "Free trial"
+            case "pro": return "Pro"
+            case "proplus": return "Pro+"
+            case "ultra": return "Ultra"
+            case "business", "teams", "team": return "Teams"
+            case "enterprise": return "Enterprise"
+            default: break
+            }
+        case .antigravity:
+            // Antigravity usage output does not name the subscription plan.
+            break
         }
         guard !trimmed.isEmpty else { return displayName }
+        // A provider-formatted display name such as "SuperGrok Heavy" keeps its capitalization.
+        if self != .claude, self != .chatGPT, trimmed.contains(where: \.isUppercase), trimmed.contains(" ") || trimmed.contains("+") {
+            return trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
         // Unknown enterprise/custom plans retain their name without an inferred allowance.
         return trimmed.replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "-", with: " ")
@@ -113,6 +144,9 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
     public var sevenDay: UsageWindow?
     public var sevenDaySonnet: UsageWindow?
     public var sevenDayOpus: UsageWindow?
+    /// The included allowance for a billing period that is not seven days long (for example a monthly pool).
+    /// Weekly pools always use `sevenDay`; the period length decides which field a provider fills.
+    public var billingPeriod: UsageWindow?
     public var fetchedAt: Date
     public var modelScoped: [NamedUsageWindow]
     /// Provider-reported manual reset credits. Nil means the provider did not report them.
@@ -129,7 +163,9 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
                 fetchedAt: Date = Date(), modelScoped: [NamedUsageWindow] = [],
                 manualResets: ManualResetSummary? = nil, creditBalances: [UsageCreditBalance]? = nil,
                 reportedPlan: String? = nil, claudeResetSnapshot: ClaudeResetSnapshot? = nil,
-                claudeResetReadFailed: Bool? = nil, allowanceCalibration: UsageAllowanceCalibration? = nil) {
+                claudeResetReadFailed: Bool? = nil, allowanceCalibration: UsageAllowanceCalibration? = nil,
+                billingPeriod: UsageWindow? = nil) {
+        self.billingPeriod = billingPeriod
         self.fiveHour = fiveHour; self.sevenDay = sevenDay
         self.sevenDaySonnet = sevenDaySonnet; self.sevenDayOpus = sevenDayOpus
         self.fetchedAt = fetchedAt
@@ -143,6 +179,11 @@ public struct UsageSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+public extension UsageSnapshot {
+    /// The window whose reset ends the general allowance: the weekly pool, else the billing-period pool.
+    var deadlineWindow: UsageWindow? { sevenDay ?? billingPeriod }
+}
+
 public struct UsageCreditBalance: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
@@ -150,9 +191,12 @@ public struct UsageCreditBalance: Codable, Equatable, Sendable, Identifiable {
     public var unlimited: Bool
     /// Provider decimal string, not a currency amount or an inferred grant.
     public var balance: String?
-    public init(id: String, name: String, hasCredits: Bool, unlimited: Bool, balance: String?) {
+    /// ISO 4217 code when the balance is money (Grok's prepaid credits). Nil for Codex's provider-defined units.
+    public var currencyCode: String?
+    public init(id: String, name: String, hasCredits: Bool, unlimited: Bool, balance: String?,
+                currencyCode: String? = nil) {
         self.id = id; self.name = name; self.hasCredits = hasCredits
-        self.unlimited = unlimited; self.balance = balance
+        self.unlimited = unlimited; self.balance = balance; self.currencyCode = currencyCode
     }
 }
 

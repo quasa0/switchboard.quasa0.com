@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add Antigravity (Google, through the `agy` CLI), Grok Build (SuperGrok, X Premium), and Cursor Agent subscription accounts. Each provider has its own Keychain vault, active account, usage refresh, and switch notice. Switching compares the live login before replacing it, saves rotated tokens first, rolls back failed writes, and refuses a login it cannot identify. Live response shapes for `agy usage --json`, Grok billing, and Cursor's dashboard RPCs are modeled from the installed clients and are not yet verified against live accounts.
+- Add a billing-period meter for pools that are not weekly. Cursor and monthly Grok pools show **Billing-period limit** and count toward readiness and deadline order. A pool is called weekly only when its reported period is about seven days.
+- Show Grok prepaid balances in US dollars, separate from the included allowance. Show Antigravity model groups and Cursor Auto, API, and on-demand spend as named windows.
+- Fix plan names that contain a plus sign, such as Cursor Pro+ and X Premium+, which previously lost the plus.
+- Let metric titles wrap to two lines so long model-group names stay readable. Allow preview heights up to 3400 points so every provider fits in one render.
 - Match the weekly and five-hour meter thickness. Keep the pace tick from stretching the weekly bar.
 - Combine manual-reset counts into one heading and list numbered expiries with whole-day countdowns and local 24-hour dates.
 - Show an even-use pace tick on Claude and Codex weekly bars, with percentage-point differences that identify unused-capacity and early-exhaustion risk.

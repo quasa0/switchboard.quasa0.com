@@ -173,8 +173,9 @@ struct AccountListView: View {
             refreshControl
 
             Menu {
-                Button("Add Claude account") { accountToAdd = .claude }
-                Button("Add ChatGPT account") { accountToAdd = .chatGPT }
+                ForEach(SubscriptionProvider.allCases) { provider in
+                    Button("Add \(provider.displayName) account") { accountToAdd = provider }
+                }
             } label: {
                 addAccountMenuLabel
             }
@@ -246,7 +247,7 @@ struct AccountListView: View {
             Rectangle().fill(Palette.faint).frame(height: 0.7)
             HStack(alignment: .center, spacing: 8) {
                 Image(systemName: "arrow.turn.down.right").font(.system(size: 11))
-                Text("Close Codex before switching. Restart Claude Code after switching.")
+                Text("Close Codex, Grok Build, Cursor Agent, and agy sessions before switching. Restart Claude Code after switching.")
                     .font(.system(size: 11))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 10)
@@ -325,13 +326,15 @@ private struct ProviderAccountSection: View {
     private var metricTitles: [String] {
         // Keep reported Fable slots in the grid even when their contents are hidden.
         let metrics = model.accounts.flatMap { accountUsageMetrics($0.usage, provider: model.provider, showsFable: true) }
-        let generalIDs = ["weekly", "five-hour"]
+        let generalIDs = ["weekly", "billing", "five-hour"]
         let ordered = generalIDs.flatMap { id in metrics.filter { $0.id == id } }
             + metrics.filter(\.isFeatured)
-            + metrics.filter { !$0.isFeatured && $0.id != "five-hour" && $0.id != "weekly" }
-        // Reserve both general lanes even when a provider omits one window. Fable and
-        // credits must not move sideways when that window appears on a later refresh.
-        return ordered.reduce(into: ["Weekly limit", "Five-hour limit"]) { titles, metric in
+            + metrics.filter { !$0.isFeatured && !generalIDs.contains($0.id) }
+        // Claude and Codex reserve both general lanes even when a provider omits one window. Fable and
+        // credits must not move sideways when that window appears on a later refresh. Other providers
+        // show only the windows they report.
+        let reserved = model.provider.combinesFiveHourWithWeekly ? ["Weekly limit", "Five-hour limit"] : []
+        return ordered.reduce(into: reserved) { titles, metric in
             if !titles.contains(metric.title) { titles.append(metric.title) }
         }
     }
@@ -369,7 +372,7 @@ private struct ProviderAccountSection: View {
                             wideLayout: wideLayout,
                             metricTitles: metricTitles,
                             showsFable: model.showsFableUsage,
-                            showsManualResets: true,
+                            showsManualResets: model.provider.combinesFiveHourWithWeekly,
                             isActive: account.id == model.activeID,
                             isBusy: isBlocked || connectingBilling != nil,
                             isSwitching: account.id == model.switchingAccountID,
@@ -409,17 +412,18 @@ private struct ProviderAccountSection: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .help(account.label)
-                        Text("\(Int((100 * (1 - (account.usage?.sevenDay?.fraction ?? 1))).rounded()))% weekly left")
+                        let deadline = account.usage?.deadlineWindow
+                        Text("\(Int((100 * (1 - (deadline?.fraction ?? 1))).rounded()))% \(account.usage?.sevenDay != nil ? "weekly" : "plan") left")
                             .font(.system(size: 12)).foregroundStyle(Palette.muted).fixedSize()
                     }
-                    Text("Weekly resets first\(account.usage?.sevenDay?.resetsAt.map { " · \(resetCountdown($0, now: now).lowercased())" } ?? "")")
+                    Text("\(account.usage?.sevenDay != nil ? "Weekly" : "Plan") resets first\(account.usage?.deadlineWindow?.resetsAt.map { " · \(resetCountdown($0, now: now).lowercased())" } ?? "")")
                         .font(.system(size: 11)).foregroundStyle(Palette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
             }
             .padding(.vertical, 3)
-            .help("Use the fresh, usable account whose weekly allowance expires first. Accounts with exhausted, stale, or unavailable general limits are excluded. Equal weekly deadlines favor more general headroom.")
+            .help("Use the fresh, usable account whose weekly (or billing-period) allowance expires first. Accounts with exhausted, stale, or unavailable general limits are excluded. Equal deadlines favor more general headroom.")
         } else {
             Text(model.isRefreshing ? "Checking which account is ready…" : "Check the limits below before switching.")
                 .font(.system(size: 14, weight: .medium))
@@ -458,7 +462,7 @@ private struct ProviderAccountSection: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("No saved \(model.provider.displayName) accounts", systemImage: "person.crop.rectangle.stack")
                 .font(.system(size: 13, weight: .medium))
-            Text("Save a \(model.provider.cliName) login to see its limits and switch accounts.")
+            Text("Save \(model.provider == .antigravity ? "an" : "a") \(model.provider.cliName) login to see its limits and switch accounts.")
                 .font(.system(size: 12))
                 .foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -525,9 +529,10 @@ func accountUsageMetrics(_ usage: UsageSnapshot?, provider: SubscriptionProvider
     let featuredIndex = provider == .claude ? usage.modelScoped.firstIndex {
         $0.name.range(of: "\\bfable\\b", options: [.regularExpression, .caseInsensitive]) != nil
     } : nil
-    let generalWindows = provider == .claude
-        ? [("weekly", "Weekly limit", usage.sevenDay), ("five-hour", "Five-hour limit", usage.fiveHour)]
-        : [("five-hour", "Five-hour limit", usage.fiveHour), ("weekly", "Weekly limit", usage.sevenDay)]
+    let generalWindows = provider == .chatGPT
+        ? [("five-hour", "Five-hour limit", usage.fiveHour), ("weekly", "Weekly limit", usage.sevenDay)]
+        : [("weekly", "Weekly limit", usage.sevenDay), ("billing", "Billing-period limit", usage.billingPeriod),
+           ("five-hour", "Five-hour limit", usage.fiveHour)]
     for (id, title, window) in generalWindows {
         if let window { metrics.append(AccountUsageMetric(id: id, title: title, window: window)) }
     }
@@ -813,7 +818,10 @@ private struct AccountRow: View {
                     .truncationMode(.middle)
                     .help(account.email)
             }
-            if let multiplier = account.allowanceMultiplier ?? provider.planMultiplier(account.usage?.reportedPlan ?? account.plan) {
+            if provider.showsPlanName {
+                let plan = provider.planLabel(account.usage?.reportedPlan ?? account.plan)
+                if plan != provider.displayName { PlanBadge(label: plan).help("Plan reported by \(provider.cliName).") }
+            } else if let multiplier = account.allowanceMultiplier ?? provider.planMultiplier(account.usage?.reportedPlan ?? account.plan) {
                 PlanBadge(label: "\(multiplier)×")
                     .help("\(provider.planLabel(account.usage?.reportedPlan ?? account.plan)). \(account.allowanceMultiplier == nil ? "Provider-specific allowance multiplier." : "Account multiplier set in options.")")
             }
@@ -843,10 +851,10 @@ private struct AccountRow: View {
                     if let metric = metrics.first(where: { $0.title == title }) {
                         if metric.id == "weekly" {
                             UsageMeter(title: metric.title, window: metric.window,
-                                fiveHour: account.usage?.fiveHour,
+                                fiveHour: provider.combinesFiveHourWithWeekly ? account.usage?.fiveHour : nil,
                                 calibration: account.usage?.allowanceCalibration,
                                 showsWeeklyPace: true)
-                        } else if metric.id == "five-hour", account.usage?.sevenDay != nil {
+                        } else if metric.id == "five-hour", provider.combinesFiveHourWithWeekly, account.usage?.sevenDay != nil {
                             // Both general windows share the weekly cell; keep the vacated column.
                             Color.clear.frame(height: 1).accessibilityHidden(true)
                         } else {
@@ -856,12 +864,12 @@ private struct AccountRow: View {
                         Color.clear.frame(height: 66).accessibilityHidden(true)
                     }
                 }
-                if provider == .chatGPT {
-                    CreditBalanceView(balances: account.usage?.creditBalances)
+                if provider.hasCredits {
+                    CreditBalanceView(balances: account.usage?.creditBalances, title: provider == .grok ? "Extra credits" : "Usage credits")
                 }
                 if showsManualResets {
                     // Finish the quota row before placing resets directly under the weekly meter.
-                    let quotaCellCount = metricTitles.count + (provider == .chatGPT ? 1 : 0)
+                    let quotaCellCount = metricTitles.count + (provider.hasCredits ? 1 : 0)
                     ForEach(0..<((3 - quotaCellCount % 3) % 3), id: \.self) { _ in
                         Color.clear.frame(height: 1).accessibilityHidden(true)
                     }
@@ -916,6 +924,7 @@ private struct AccountRow: View {
 
     private var options: some View {
         Menu {
+            if provider.combinesFiveHourWithWeekly {
             Menu("Multiplier") {
                 Button { onSetMultiplier(nil) } label: {
                     if account.allowanceMultiplier == nil { Label("Automatic", systemImage: "checkmark") }
@@ -927,6 +936,7 @@ private struct AccountRow: View {
                         else { Text("\(multiplier)×") }
                     }
                 }
+            }
             }
             if provider == .claude {
                 Button(account.claudeBilling == nil ? "Connect billing…" : "Refresh billing…",
@@ -1012,7 +1022,8 @@ private struct UsageMeter: View {
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Palette.muted)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .help(title)
                 Spacer(minLength: 0)
                 Text("\(remainingPercentage(window))%")
@@ -1143,13 +1154,14 @@ private struct UsageMeter: View {
 
 private struct CreditBalanceView: View {
     let balances: [UsageCreditBalance]?
+    var title = "Usage credits"
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Usage credits").font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.muted)
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.muted)
             if let balances, !balances.isEmpty {
                 ForEach(balances) { credit in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(credit.unlimited ? "Unlimited" : formatted(credit.balance) ?? (credit.hasCredits ? "Available" : "None available"))
+                        Text(credit.unlimited ? "Unlimited" : formatted(credit.balance, currency: credit.currencyCode) ?? (credit.hasCredits ? "Available" : "None available"))
                             .font(.system(size: 21, weight: .semibold)).monospacedDigit()
                             .foregroundStyle(credit.hasCredits || credit.unlimited ? Palette.ink : Palette.muted)
                             .lineLimit(1).minimumScaleFactor(0.8)
@@ -1165,10 +1177,13 @@ private struct CreditBalanceView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .help("Provider-reported usage credits, separate from manual resets. This interface does not report grant history or credit expiry dates.")
+        .help("Provider-reported credits beyond the included allowance. This interface does not report grant history or credit expiry dates.")
     }
-    private func formatted(_ balance: String?) -> String? {
+    private func formatted(_ balance: String?, currency: String?) -> String? {
         guard let balance else { return nil }
+        if let currency, let amount = Decimal(string: balance, locale: Locale(identifier: "en_US_POSIX")) {
+            return amount.formatted(.currency(code: currency))
+        }
         let number = NSDecimalNumber(string: balance, locale: Locale(identifier: "en_US_POSIX"))
         guard number != .notANumber, balance.filter(\.isNumber).count <= 38 else { return balance }
         let formatter = NumberFormatter()
@@ -1468,9 +1483,7 @@ private struct AddAccountSheet: View {
             if model.loginInProgress {
                 VStack(alignment: .leading, spacing: 14) {
                     loginStep(number: "1", text: "Choose the account you want to add in your browser.")
-                    loginStep(number: "2", text: model.provider == .chatGPT
-                              ? "Complete the Codex sign-in with your ChatGPT account."
-                              : "Complete the Claude Code sign-in.")
+                    loginStep(number: "2", text: "Complete the \(model.provider.cliName) sign-in.")
                     loginStep(number: "3", text: "Return here and save the new login.")
                 }
                 .padding(17)
@@ -1498,6 +1511,10 @@ private struct AddAccountSheet: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.muted)
                 }
+                if let url = model.loginURL {
+                    Link("Browser didn’t open? Open the sign-in page", destination: url)
+                        .font(.system(size: 11))
+                }
             } else if let current = model.current {
                 HStack(spacing: 11) {
                     Image(systemName: "terminal").font(.system(size: 21)).foregroundStyle(Palette.accent)
@@ -1515,9 +1532,7 @@ private struct AddAccountSheet: View {
                 .padding(16)
                 .background(Palette.paper, in: RoundedRectangle(cornerRadius: 12))
             } else {
-                MessageStrip(symbol: "terminal", text: model.provider == .chatGPT
-                             ? "Sign in to Codex with your ChatGPT account to add your subscription."
-                             : "Sign in with the official Claude Code CLI to add your first account.", isError: false)
+                MessageStrip(symbol: "terminal", text: model.provider.signInPrompt, isError: false)
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -1553,19 +1568,25 @@ private struct AddAccountSheet: View {
                         .keyboardShortcut(.defaultAction)
                         .disabled(model.isBusy || model.isRefreshing)
                     }
-                    Button {
-                        Task { await model.beginLogin() }
-                    } label: {
-                        HStack {
-                            Text(model.current == nil ? "Sign in to \(model.provider.cliName)" : "Sign in another account")
-                            Spacer()
-                            Image(systemName: "arrow.up.right")
+                    if model.provider.supportsIsolatedSignIn {
+                        Button {
+                            Task { await model.beginLogin() }
+                        } label: {
+                            HStack {
+                                Text(model.current == nil ? "Sign in to \(model.provider.cliName)" : "Sign in another account")
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                            }
                         }
+                        .buttonStyle(ActionButtonStyle(prominent: model.current == nil))
+                        .disabled(model.isBusy || model.isRefreshing)
+                        Text("Opens the official \(model.provider.cliName) sign-in in your browser.")
+                            .font(.system(size: 10)).foregroundStyle(Palette.muted)
+                    } else {
+                        Text(model.provider.addAnotherAccountHint)
+                            .font(.system(size: 11)).foregroundStyle(Palette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .buttonStyle(ActionButtonStyle(prominent: model.current == nil))
-                    .disabled(model.isBusy || model.isRefreshing)
-                    Text("Opens the official \(model.provider.cliName) sign-in in your browser.")
-                        .font(.system(size: 10)).foregroundStyle(Palette.muted)
                 }
             }
 
@@ -1714,10 +1735,10 @@ struct MenuContentView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        ProviderMenuGroup(model: model.claude, isBlocked: model.isBlocked)
-        Divider()
-        ProviderMenuGroup(model: model.chatGPT, isBlocked: model.isBlocked)
-        Divider()
+        ForEach(model.providers, id: \.provider) { provider in
+            ProviderMenuGroup(model: provider, isBlocked: model.isBlocked)
+            Divider()
+        }
         Button("Open Switchboard") {
             openWindow(id: "dashboard")
             NSApp.activate(ignoringOtherApps: true)
