@@ -26,6 +26,7 @@ For a coding agent, paste: **Install Switchboard on this Mac. Read https://switc
 ## What it does
 
 - Shows Claude and ChatGPT subscription accounts on one screen, with a separate active account for each provider.
+- **Unreleased:** Antigravity (`agy`), Grok Build (SuperGrok), and Cursor Agent subscriptions use the same dashboard, vault, and switching rules. Their usage interfaces are not yet verified against live accounts. See the [user guide](docs/usage.md#antigravity-grok-and-cursor-unreleased) before relying on them.
 - Displays remaining allowance, multipliers, reset countdowns, and exact local dates. Claude includes optional Fable and other reported model limits.
 - Shows provider-reported Codex usage-credit balances and manual reset expiries separately. Claude's saved OAuth login shows Full and five-hour resets. It does not redeem resets or credits.
 - Refreshes usage every five minutes and recommends the usable account whose weekly allowance expires first. Saved Codex login copies recover authentication failures when a valid copy remains.

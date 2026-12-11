@@ -17,9 +17,12 @@ protocol SubscriptionEngine: Actor {
     func finishLogin(label: String) async throws
     func cancelLogin() async throws
     func shutdown() async
+    func loginURL() async -> URL?
 }
 
 extension SubscriptionEngine {
+    /// A sign-in link the official CLI printed, for the case where its browser did not open.
+    func loginURL() async -> URL? { nil }
     func setClaudeBilling(_ id: UUID, billing: ClaudeBillingSnapshot) throws {
         throw SwitchboardError.message("Web billing is available for Claude accounts.")
     }

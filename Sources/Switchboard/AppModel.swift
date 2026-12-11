@@ -102,6 +102,9 @@ actor AccountEngine: SubscriptionEngine {
     @Published var notice: String?
     @Published var usageErrors: [UUID: String] = [:]
     @Published var loginInProgress = false
+    /// A sign-in link the official CLI printed, shown only if its browser did not open.
+    @Published var loginURL: URL?
+    private var loginURLTask: Task<Void, Never>?
     @Published var showsFableUsage = false {
         didSet {
             if provider == .claude, !isDemo {
@@ -125,6 +128,9 @@ actor AccountEngine: SubscriptionEngine {
             switch provider {
             case .claude: engine = AccountEngine()
             case .chatGPT: engine = CodexAccountEngine()
+            case .antigravity: engine = AntigravityAccountEngine()
+            case .grok: engine = GrokAccountEngine()
+            case .cursor: engine = CursorAccountEngine()
             }
             isLoading = true
             if provider == .claude {
@@ -137,6 +143,10 @@ actor AccountEngine: SubscriptionEngine {
 
     private func configurePreview(_ state: UIPreviewState) {
         let now = Date()
+        if provider != .claude, provider != .chatGPT {
+            configureProviderPreview(state, now: now)
+            return
+        }
         accounts = [
             SavedAccount(label: "Personal", email: "alex@personal.example", accountUUID: "demo-one", organizationUUID: "org-one", plan: "Max 20×",
                 usage: UsageSnapshot(fiveHour: UsageWindow(utilization: 84, resetsAt: now.addingTimeInterval(1260)),
@@ -217,6 +227,86 @@ actor AccountEngine: SubscriptionEngine {
                 sevenDay: UsageWindow(utilization: 100, resetsAt: now.addingTimeInterval(239400)),
                 modelScoped: provider == .claude ? [NamedUsageWindow(name: "Fable 5", window: UsageWindow(utilization: 100, resetsAt: now.addingTimeInterval(181200)))] : [],
                 manualResets: accounts[0].usage?.manualResets)
+        case .longLabel:
+            accounts[0].label = "Personal account for research and independent projects with a very long name"
+            accounts[0].email = "alexandra.research.and.development@a-long-personal-domain.example"
+            accounts[1].label = "Studio and client work across multiple organizations"
+            accounts[1].email = "alexandra.client.projects@a-long-studio-domain.example"
+            current = previewLogin(for: accounts[0])
+        }
+    }
+
+    /// Synthetic Antigravity, Grok, and Cursor accounts. No engine, Keychain, or CLI is involved.
+    private func configureProviderPreview(_ state: UIPreviewState, now: Date) {
+        func window(_ used: Double, in seconds: TimeInterval) -> UsageWindow {
+            UsageWindow(utilization: used, resetsAt: now.addingTimeInterval(seconds))
+        }
+        var personal = SavedAccount(label: "Personal", email: "alex@personal.example",
+                                    accountUUID: "\(provider.rawValue)-demo-one", organizationUUID: "", plan: "")
+        var studio = SavedAccount(label: "Studio", email: "alex@studio.example",
+                                  accountUUID: "\(provider.rawValue)-demo-two", organizationUUID: "", plan: "")
+        switch provider {
+        case .antigravity:
+            personal.usage = UsageSnapshot(fiveHour: window(38, in: 8_100), sevenDay: window(22, in: 345_600), fetchedAt: now,
+                modelScoped: [NamedUsageWindow(name: "Claude and GPT models · 5-hour", window: window(71, in: 8_100)),
+                              NamedUsageWindow(name: "Claude and GPT models · weekly", window: window(41, in: 345_600))])
+            studio.usage = UsageSnapshot(fiveHour: window(91, in: 2_700), sevenDay: window(64, in: 259_200), fetchedAt: now,
+                modelScoped: [NamedUsageWindow(name: "Claude and GPT models · 5-hour", window: window(12, in: 15_000)),
+                              NamedUsageWindow(name: "Claude and GPT models · weekly", window: window(30, in: 259_200))])
+        case .grok:
+            personal.plan = "supergrok"
+            personal.usage = UsageSnapshot(sevenDay: window(47, in: 259_200), fetchedAt: now,
+                creditBalances: [UsageCreditBalance(id: "grok-prepaid", name: "Extra credits", hasCredits: true,
+                                                    unlimited: false, balance: "12.50", currencyCode: "USD")],
+                reportedPlan: "SuperGrok")
+            studio.plan = "supergrok_heavy"
+            studio.usage = UsageSnapshot(sevenDay: window(12, in: 432_000), fetchedAt: now,
+                creditBalances: [UsageCreditBalance(id: "grok-prepaid", name: "Extra credits", hasCredits: false,
+                                                    unlimited: false, balance: "0.00", currencyCode: "USD")],
+                reportedPlan: "SuperGrok Heavy")
+        default:
+            personal.plan = "pro"
+            personal.usage = UsageSnapshot(
+                fetchedAt: now,
+                modelScoped: [NamedUsageWindow(name: "Auto", window: window(41, in: 1_036_800)),
+                              NamedUsageWindow(name: "API", window: window(22, in: 1_036_800)),
+                              NamedUsageWindow(name: "On-demand spend", window: window(18, in: 1_036_800))],
+                reportedPlan: "Pro", billingPeriod: window(63, in: 1_036_800))
+            studio.plan = "ultra"
+            studio.usage = UsageSnapshot(
+                fetchedAt: now,
+                modelScoped: [NamedUsageWindow(name: "Auto", window: window(10, in: 1_728_000)),
+                              NamedUsageWindow(name: "API", window: window(5, in: 1_728_000))],
+                reportedPlan: "Ultra", billingPeriod: window(18, in: 1_728_000))
+        }
+        accounts = [personal, studio]
+        activeID = accounts[0].id
+        current = previewLogin(for: accounts[0])
+        switch state {
+        case .accounts:
+            break
+        case .missingFiveHour:
+            for index in accounts.indices { accounts[index].usage?.fiveHour = nil }
+        case .empty, .loading, .unavailable:
+            accounts = []; activeID = nil; current = nil
+            isLoading = state == .loading
+            isRefreshing = state == .loading
+            isBusy = state == .loading
+            if state == .unavailable {
+                loadError = "Couldn’t load saved accounts. Check access to your account data, then try again."
+            }
+        case .error:
+            usageErrors[accounts[0].id] = "The usage request timed out. Check your connection and refresh to try again."
+            usageErrors[accounts[1].id] = "\(provider.cliName) could not load subscription limits. Try refreshing again."
+            accounts[0].usage?.fetchedAt = now.addingTimeInterval(-5400)
+            accounts[1].usage = nil
+        case .switching:
+            isBusy = true
+            switchingAccountID = accounts[1].id
+        case .exhausted:
+            accounts[0].usage?.fiveHour?.utilization = 100
+            accounts[0].usage?.sevenDay?.utilization = 100
+            accounts[0].usage?.billingPeriod?.utilization = 100
         case .longLabel:
             accounts[0].label = "Personal account for research and independent projects with a very long name"
             accounts[0].email = "alexandra.research.and.development@a-long-personal-domain.example"
@@ -316,9 +406,7 @@ actor AccountEngine: SubscriptionEngine {
         await perform {
             if let engine { try await engine.activate(account.id) }
             else { activeID = account.id; current = previewLogin(for: account) }
-            notice = provider == .chatGPT
-                ? "\(account.label) is active. Start a new Codex session to use it."
-                : "\(account.label) is active. Restart open Claude Code sessions to use it."
+            notice = "\(account.label) is active. \(provider.switchedNotice)"
         }
     }
     func rename(_ account: SavedAccount, label: String) async {
@@ -379,6 +467,20 @@ actor AccountEngine: SubscriptionEngine {
         await perform {
             guard let engine else { notice = "Browser sign-in is disabled in preview mode."; return }
             try await engine.beginLogin(); loginInProgress = true
+            watchLoginURL()
+        }
+    }
+    /// The CLI opens the browser itself. Poll briefly for the link it printed, as a fallback.
+    private func watchLoginURL() {
+        loginURLTask?.cancel()
+        loginURL = nil
+        guard let engine else { return }
+        loginURLTask = Task { [weak self] in
+            for _ in 0..<40 {
+                if Task.isCancelled { return }
+                if let url = await engine.loginURL() { self?.loginURL = url; return }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
         }
     }
     func submitLoginCode(_ code: String) async {
@@ -388,15 +490,17 @@ actor AccountEngine: SubscriptionEngine {
         await perform {
             try await engine?.finishLogin(label: label)
             loginInProgress = false
+            loginURLTask?.cancel(); loginURL = nil
             notice = "Account saved. Select it when you want to switch."
         }
         if error == nil { await refresh() }
     }
     func cancelLogin() async {
-        await perform { try await engine?.cancelLogin(); loginInProgress = false }
+        await perform { try await engine?.cancelLogin(); loginInProgress = false; loginURLTask?.cancel(); loginURL = nil }
     }
     func shutdown() async {
         stopping = true
+        loginURLTask?.cancel()
         refreshTask?.cancel()
         await refreshTask?.value
         await engine?.shutdown()

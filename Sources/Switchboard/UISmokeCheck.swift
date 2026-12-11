@@ -48,7 +48,8 @@ struct UILaunchOptions {
         let providerName = value(after: "--preview-provider")
         previewProvider = providerName.flatMap(SubscriptionProvider.init(rawValue:))
         if arguments.contains("--preview-provider"), providerName.flatMap(SubscriptionProvider.init(rawValue:)) == nil {
-            failure = "Choose --preview-provider claude or chatGPT."
+            let choices = SubscriptionProvider.allCases.map(\.rawValue).joined(separator: ", ")
+            failure = "Choose --preview-provider one of: \(choices)."
         }
         let stateName = value(after: "--preview-state")
         previewState = stateName.flatMap(UIPreviewState.init(rawValue:)) ?? (arguments.contains("--empty") ? .empty : .accounts)
@@ -66,11 +67,11 @@ struct UILaunchOptions {
         } else { previewWidth = 1120 }
 
         if arguments.contains("--preview-height") {
-            if let raw = value(after: "--preview-height"), let height = Double(raw), height.isFinite, (490...1600).contains(height) {
+            if let raw = value(after: "--preview-height"), let height = Double(raw), height.isFinite, (490...3400).contains(height) {
                 previewHeight = CGFloat(height)
             } else {
                 previewHeight = 780
-                failure = "Use --preview-height with a number from 490 to 1600."
+                failure = "Use --preview-height with a number from 490 to 3400."
             }
         } else { previewHeight = 780 }
 
@@ -160,11 +161,12 @@ struct UIVerificationError: LocalizedError {
         try checkBillingDatePresentation()
         try await checkBillingPopup()
         let fixture = DashboardModel(demo: true)
-        try require(fixture.isCredentialFreePreview && fixture.accountCount == 4,
-                    "Both providers' synthetic accounts were not initialized together.")
-        try require(fixture.providers.map(\.provider) == [.claude, .chatGPT] &&
-                    fixture.claude.activeID != nil && fixture.chatGPT.activeID != nil,
-                    "Both independent active accounts must exist on the same dashboard.")
+        try require(fixture.isCredentialFreePreview && fixture.accountCount == 2 * SubscriptionProvider.allCases.count,
+                    "Every provider's synthetic accounts were not initialized together.")
+        try require(fixture.providers.map(\.provider) == SubscriptionProvider.allCases &&
+                    fixture.providers.allSatisfy { $0.activeID != nil },
+                    "Every provider's independent active account must exist on the same dashboard.")
+        try checkProviderFixtures(fixture)
         try require(fixture.chatGPT.accounts.map { SubscriptionProvider.chatGPT.planLabel($0.plan) } == ["Pro", "Pro Lite"],
                     "ChatGPT preview tiers must distinguish the reported Pro and Pro Lite identifiers.")
         try require(fixture.chatGPT.accounts[0].usage?.creditBalances?.first?.balance == "12500" &&
@@ -271,10 +273,11 @@ struct UIVerificationError: LocalizedError {
 
         for provider in SubscriptionProvider.allCases {
             let sample = DashboardModel(demo: true)
-            let other = sample.model(for: provider == .claude ? .chatGPT : .claude)
-            other.accounts = []; other.activeID = nil; other.current = nil
-            try require(sample.accountCount == 2, "A single-provider fixture retained the other provider's accounts.")
-            let name = provider == .claude ? "only-claude" : "only-chatgpt"
+            for other in sample.providers where other.provider != provider {
+                other.accounts = []; other.activeID = nil; other.current = nil
+            }
+            try require(sample.accountCount == 2, "A single-provider fixture retained the other providers' accounts.")
+            let name = "only-\(provider.rawValue.lowercased())"
             records.append(try await UIPreviewRenderer.render(model: sample, state: .accounts,
                 to: output.appendingPathComponent("\(name).png")))
         }
@@ -284,16 +287,20 @@ struct UIVerificationError: LocalizedError {
         for providerModel in restored.providers {
             for account in providerModel.accounts {
                 let metrics = accountUsageMetrics(account.usage, provider: providerModel.provider)
+                // Cursor and monthly Grok pools report one billing-period window instead of a weekly one.
+                let periodID = account.usage?.sevenDay != nil ? "weekly" : "billing"
+                let period = account.usage?.sevenDay ?? account.usage?.billingPeriod
                 try require(!metrics.contains(where: { $0.id == "five-hour" }) &&
-                            metrics.contains(where: { $0.id == "weekly" && $0.window == account.usage?.sevenDay }),
+                            metrics.contains(where: { $0.id == periodID && $0.window == period }),
                             "A missing five-hour meter must stay hidden while the reported weekly window remains visible.")
             }
-            let weekly = providerModel.accounts[0].usage?.sevenDay
+            let weekly = providerModel.accounts[0].usage?.sevenDay ?? providerModel.accounts[0].usage?.billingPeriod
+            let weeklyID = providerModel.accounts[0].usage?.sevenDay != nil ? "weekly" : "billing"
             providerModel.usageErrors[providerModel.accounts[0].id] = "Synthetic retained usage error"
             providerModel.accounts[0].usage?.fiveHour = UsageWindow(utilization: 17, resetsAt: Date().addingTimeInterval(3_600))
             let metrics = accountUsageMetrics(providerModel.accounts[0].usage, provider: providerModel.provider)
             try require(metrics.contains(where: { $0.id == "five-hour" && $0.window.utilization == 17 }) &&
-                        metrics.contains(where: { $0.id == "weekly" && $0.window == weekly }),
+                        metrics.contains(where: { $0.id == weeklyID && $0.window == weekly }),
                         "A newly reported five-hour window did not return without changing weekly usage.")
             try require(providerModel.usageErrors[providerModel.accounts[0].id] == "Synthetic retained usage error",
                         "A metric update discarded an unrelated usage error.")
@@ -460,13 +467,14 @@ struct UIVerificationError: LocalizedError {
 
     private static func checkProviderActions(in dashboard: DashboardModel, provider: SubscriptionProvider) async throws {
         let selected = dashboard.model(for: provider)
-        let sibling = dashboard.model(for: provider == .claude ? .chatGPT : .claude)
-        let siblingAccounts = sibling.accounts, siblingActiveID = sibling.activeID, siblingCurrent = sibling.current
-        let siblingErrors = sibling.usageErrors
+        let siblings = dashboard.providers.filter { $0.provider != provider }
+        let siblingState = siblings.map { ($0.accounts, $0.activeID, $0.current, $0.usageErrors) }
         func siblingUnchanged() throws {
-            try require(sibling.accounts == siblingAccounts && sibling.activeID == siblingActiveID &&
-                        sibling.current == siblingCurrent && sibling.usageErrors == siblingErrors,
-                        "A \(provider.rawValue) operation changed its sibling provider's accounts or identity.")
+            for (sibling, state) in zip(siblings, siblingState) {
+                try require(sibling.accounts == state.0 && sibling.activeID == state.1 &&
+                            sibling.current == state.2 && sibling.usageErrors == state.3,
+                            "A \(provider.rawValue) operation changed \(sibling.provider.rawValue)'s accounts or identity.")
+            }
         }
         let first = selected.accounts[0], second = selected.accounts[1]
         await selected.setAllowanceMultiplier(account: first, multiplier: 10)
@@ -496,8 +504,7 @@ struct UIVerificationError: LocalizedError {
                     "Switching \(provider.rawValue) did not update its in-memory identity.")
         try require(selected.switchingAccountID == nil && !selected.isBusy,
                     "Switching left its progress state active after completion.")
-        let notice = provider == .claude ? "Restart open Claude Code sessions" : "Start a new Codex session"
-        try require(selected.notice?.contains(notice) == true, "Switching omitted its provider's session notice.")
+        try require(selected.notice?.contains(provider.switchedNotice) == true, "Switching omitted its provider's session notice.")
         try siblingUnchanged()
         await selected.rename(second, label: "\(provider.rawValue) projects")
         try require(selected.accounts.first(where: { $0.id == second.id })?.label == "\(provider.rawValue) projects",
@@ -656,13 +663,31 @@ struct UIVerificationError: LocalizedError {
                     "Preview billing sessions must never create a WebView or start a billing request.")
     }
 
+    /// The synthetic Antigravity, Grok, and Cursor fixtures must exercise each provider's distinct meters.
+    private static func checkProviderFixtures(_ fixture: DashboardModel) throws {
+        let grok = fixture.model(for: .grok), cursor = fixture.model(for: .cursor), antigravity = fixture.model(for: .antigravity)
+        try require(grok.accounts.map { SubscriptionProvider.grok.planLabel($0.plan) } == ["SuperGrok", "SuperGrok Heavy"] &&
+                    grok.accounts[0].usage?.creditBalances?.first?.currencyCode == "USD" &&
+                    grok.accounts[1].usage?.creditBalances?.first?.hasCredits == false,
+                    "Grok fixtures must show tier names and keep a zero prepaid balance distinct from a missing one.")
+        try require(cursor.accounts.map { SubscriptionProvider.cursor.planLabel($0.plan) } == ["Pro", "Ultra"] &&
+                    cursor.accounts.allSatisfy { $0.usage?.billingPeriod != nil && $0.usage?.sevenDay == nil },
+                    "Cursor fixtures must report a billing-period meter, never a weekly one.")
+        try require(antigravity.accounts.allSatisfy { $0.usage?.fiveHour != nil && $0.usage?.sevenDay != nil && !($0.usage?.modelScoped.isEmpty ?? true) },
+                    "Antigravity fixtures must show 5-hour, weekly, and model-group windows.")
+        try require(!SubscriptionProvider.antigravity.supportsIsolatedSignIn && SubscriptionProvider.grok.supportsIsolatedSignIn &&
+                    SubscriptionProvider.cursor.supportsIsolatedSignIn,
+                    "Only Antigravity must lack isolated sign-in.")
+    }
+
     private static func checkSafeLaunchFlags() throws {
         let cases = [
             ["--demo"], ["--update-smoke", "invalid"], ["--empty"], ["--dark"], ["--light"], ["--check-quit"],
             ["--render-preview", "/tmp/example.png"], ["--preview-state", "error"],
             ["--preview-width", "620"], ["--preview-height", "780"], ["--ui-smoke-test"],
             ["--preview-state", "missing-five-hour"],
-            ["--preview-provider", "chatGPT"], ["--preview-provider", "invalid"],
+            ["--preview-provider", "chatGPT"], ["--preview-provider", "grok"], ["--preview-provider", "cursor"],
+            ["--preview-provider", "antigravity"], ["--preview-provider", "invalid"],
             ["--ui-smoke-test", "--smoke-test"], ["--demo", "--smoke-test"],
             ["--preview-state", "invalid"], ["--preview-width", "invalid"]
         ]

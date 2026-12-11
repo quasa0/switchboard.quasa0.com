@@ -2,11 +2,11 @@ import Combine
 import SwiftUI
 import SwitchboardCore
 
-/// Both providers remain live in the same dashboard. Each account action keeps its
+/// Every provider remains live in the same dashboard. Each account action keeps its
 /// owning provider model, so it cannot accidentally target another provider's login.
 @MainActor final class DashboardModel: ObservableObject {
-    let claude: AppModel
-    let chatGPT: AppModel
+    /// One model per provider, in display order.
+    let providers: [AppModel]
     let updates: DesktopUpdates
     private var subscriptions = Set<AnyCancellable>()
     private var refreshTask: Task<Void, Never>?
@@ -20,20 +20,24 @@ import SwitchboardCore
         let preview = demo || empty || previewState != nil || previewProvider != nil
         let state = previewState ?? (empty ? .empty : .accounts)
         updates = DesktopUpdates(demo: preview)
-        claude = AppModel(demo: preview,
-            previewState: preview ? (previewProvider == nil || previewProvider == .claude ? state : .accounts) : nil,
-            provider: .claude)
-        chatGPT = AppModel(demo: preview,
-            previewState: preview ? (previewProvider == nil || previewProvider == .chatGPT ? state : .accounts) : nil,
-            provider: .chatGPT)
+        // A single-provider preview shows the requested state for that provider and the default
+        // fixture for the others.
+        providers = SubscriptionProvider.allCases.map { provider in
+            AppModel(demo: preview,
+                     previewState: preview ? (previewProvider == nil || previewProvider == provider ? state : .accounts) : nil,
+                     provider: provider)
+        }
         for model in providers {
             model.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
                 .store(in: &subscriptions)
         }
     }
 
-    var providers: [AppModel] { [claude, chatGPT] }
-    func model(for provider: SubscriptionProvider) -> AppModel { provider == .claude ? claude : chatGPT }
+    func model(for provider: SubscriptionProvider) -> AppModel {
+        providers.first { $0.provider == provider } ?? providers[0]
+    }
+    var claude: AppModel { model(for: .claude) }
+    var chatGPT: AppModel { model(for: .chatGPT) }
     var isDemo: Bool { providers.allSatisfy(\.isDemo) }
     var isCredentialFreePreview: Bool { providers.allSatisfy(\.isCredentialFreePreview) }
     var accountCount: Int { providers.reduce(0) { $0 + $1.accounts.count } }
@@ -68,12 +72,12 @@ import SwitchboardCore
         guard !stopping, !isBusy, !isRefreshing, !loginInProgress else { return }
         refreshingAll = true
         defer { refreshingAll = false }
-        let task = Task { [claude, chatGPT] in
+        let task = Task { [providers] in
             // These engines use separate credential stores. One slow provider must
-            // not delay the other provider's account list or usage result.
-            async let claudeRefresh: Void = claude.refresh()
-            async let chatGPTRefresh: Void = chatGPT.refresh()
-            _ = await (claudeRefresh, chatGPTRefresh)
+            // not delay another provider's account list or usage result.
+            await withTaskGroup(of: Void.self) { group in
+                for provider in providers { group.addTask { await provider.refresh() } }
+            }
         }
         refreshTask = task
         await task.value
@@ -87,9 +91,9 @@ import SwitchboardCore
         refreshTask?.cancel()
         // Cancel the child models before awaiting the dashboard task: their
         // usage tasks own the CLI processes and must be allowed to reap them.
-        async let claudeShutdown: Void = claude.shutdown()
-        async let chatGPTShutdown: Void = chatGPT.shutdown()
-        _ = await (claudeShutdown, chatGPTShutdown)
+        await withTaskGroup(of: Void.self) { group in
+            for provider in providers { group.addTask { await provider.shutdown() } }
+        }
         await refreshTask?.value
         await autoRefreshTask?.value
         autoRefreshTask = nil
